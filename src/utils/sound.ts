@@ -84,9 +84,46 @@ class RetroSoundEngine {
     this.playTone(1567.98, 0.25, 'sine', 0.07, 0.22);
   }
 
+  playEclipsedMutation() {
+    this.playTone(130.81, 0.28, 'sawtooth', 0.08, 0);
+    this.playTone(261.63, 0.22, 'triangle', 0.07, 0.08);
+    this.playTone(523.25, 0.24, 'square', 0.06, 0.16);
+    this.playTone(1046.5, 0.4, 'sine', 0.08, 0.24);
+  }
+
+  playVoidOpening() {
+    this.playTone(73.42, 0.55, 'sawtooth', 0.09, 0);
+    this.playTone(110, 0.45, 'triangle', 0.08, 0.18);
+    this.playTone(220, 0.35, 'sawtooth', 0.07, 0.42);
+    this.playTone(440, 0.3, 'triangle', 0.07, 0.65);
+    this.playTone(659.25, 0.45, 'sine', 0.08, 0.9);
+    this.playTone(880, 0.6, 'sine', 0.08, 1.15);
+  }
+
+  playEclipseOpening() {
+    // Rising moon rumble -> totality boom -> blazing solar chord
+    this.playTone(65.41, 0.85, 'sawtooth', 0.09, 0);
+    this.playTone(98.0, 0.65, 'triangle', 0.08, 0.45);
+    this.playTone(146.83, 0.5, 'sawtooth', 0.08, 0.9);
+    this.playTone(220.0, 0.45, 'triangle', 0.08, 1.35);
+    // Totality hit!
+    this.playTone(82.41, 0.75, 'sawtooth', 0.1, 1.75);
+    this.playTone(329.63, 0.5, 'square', 0.07, 1.78);
+    this.playTone(493.88, 0.55, 'triangle', 0.08, 1.9);
+    this.playTone(659.25, 0.65, 'sine', 0.09, 2.05);
+    this.playTone(987.77, 0.85, 'sine', 0.08, 2.25);
+  }
+
   playDelivery() {
     this.playTone(587.33, 0.07, 'square', 0.05, 0);
     this.playTone(880, 0.16, 'square', 0.06, 0.07);
+  }
+
+  playGoldenDelivery() {
+    this.playTone(523.25, 0.07, 'square', 0.06, 0);
+    this.playTone(659.25, 0.07, 'square', 0.06, 0.07);
+    this.playTone(783.99, 0.08, 'square', 0.07, 0.14);
+    this.playTone(1046.5, 0.28, 'triangle', 0.09, 0.22);
   }
 
   playFallOff() {

@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   Timestamp,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -20,7 +21,9 @@ import {
   CloudRain,
   LogIn,
   LogOut,
+  Moon,
   Package,
+  Shield,
   Snowflake,
   Sparkles,
   Star,
@@ -29,14 +32,17 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { AdminPanelModal } from './components/AdminPanelModal';
 import { CargoDock } from './components/CargoDock';
 import { HighwayCanvas } from './components/HighwayCanvas';
 import { PackageStoreModal } from './components/PackageStoreModal';
 import { VehiclesModal } from './components/VehiclesModal';
 import {
+  ADMIN_EMAIL,
   COMMON_CHEST_PRICE,
   DEFAULT_PACKAGE_PRICE,
   DUPLICATE_SKIN_REFUND,
+  GOLDEN_HOUSE_CHANCE,
   MUTATIONS,
   PACKAGE_CATALOG,
   SHOP_RESTOCK_MS,
@@ -45,6 +51,7 @@ import {
   VEHICLES,
   WEATHER_META,
   WEATHER_MUTATIONS,
+  WEATHER_TIERS,
   calculatePackageValue,
   formatMoney,
   formatOfflineDuration,
@@ -69,16 +76,19 @@ import {
   GlobalShopState,
   GlobalShopStock,
   GlobalWeatherState,
+  HouseType,
   MutationCutsceneEvent,
   PackageType,
   PlayerSaveDoc,
   SkinId,
   VehicleId,
+  WeatherOpeningCutsceneEvent,
   WeatherType,
 } from './types/game';
 import { soundEngine } from './utils/sound';
 
 const GLOBAL_STATE_COLLECTION = 'globalState';
+const WEATHER_DOC_ID = 'weather';
 const SHOP_DOC_ID = 'shop';
 const STARRED_STORAGE_KEY = 'packagebound_starred_packages';
 
@@ -155,6 +165,8 @@ export default function App() {
   // UI & Event State
   const [packageStoreOpen, setPackageStoreOpen] = useState(false);
   const [vehiclesModalOpen, setVehiclesModalOpen] = useState(false);
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
   const [buyingType, setBuyingType] = useState<PackageType | null>(null);
   const [muted, setMuted] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -175,9 +187,11 @@ export default function App() {
 
   // House & Continuous Mutation Refs
   const [houseProgress, setHouseProgress] = useState<number | null>(null);
+  const [houseType, setHouseType] = useState<HouseType>('normal');
   const lastRollAtRef = useRef<number>(Date.now());
   const nextHouseAtRef = useRef<number>(Date.now() + getRandomHouseDelayMs('rusty_pickup'));
   const houseProgressRef = useRef<number | null>(null);
+  const houseTypeRef = useRef<HouseType>('normal');
   const houseDeliveredRef = useRef(false);
 
   // Canvas Event Triggers
@@ -186,6 +200,7 @@ export default function App() {
     payout: number;
     packageId: string;
     mutationsCount: number;
+    isGoldenHouse?: boolean;
   } | null>(null);
   const [lastMutationEvent, setLastMutationEvent] = useState<{
     id: string;
@@ -193,6 +208,8 @@ export default function App() {
   } | null>(null);
   const [lastCutsceneEvent, setLastCutsceneEvent] =
     useState<MutationCutsceneEvent | null>(null);
+  const [weatherOpeningCutscene, setWeatherOpeningCutscene] =
+    useState<WeatherOpeningCutsceneEvent | null>(null);
   const [lastFallEvent, setLastFallEvent] = useState<{ id: string } | null>(null);
 
   // Live Refs
@@ -202,6 +219,8 @@ export default function App() {
   vehicleIdRef.current = vehicleId;
   const cargoRef = useRef(cargo);
   cargoRef.current = cargo;
+  const weatherOverrideRef = useRef<GlobalWeatherState | null>(null);
+  const lastWeatherKeyRef = useRef<string | null>(null);
   const lastActiveHeartbeatSaveRef = useRef<number>(Date.now());
   const restockingShopRef = useRef(false);
   const starredPackagesRef = useRef<PackageType[]>(starredPackages);
@@ -282,6 +301,7 @@ export default function App() {
         setSaveLoaded(false);
         setPackageStoreOpen(false);
         setVehiclesModalOpen(false);
+        setAdminPanelOpen(false);
       }
     });
     return unsub;
@@ -465,15 +485,110 @@ export default function App() {
     totalEarned,
   ]);
 
+  // Helper to apply weather transitions & trigger Void / Eclipsed opening cutscenes
+  const applyEffectiveWeather = useCallback(
+    (next: GlobalWeatherState, allowCutscene: boolean) => {
+      const nextKey = `${next.isAdminOverride ? 'admin' : 'sched'}-${next.cycleId}-${next.currentWeather}`;
+      const prevKey = lastWeatherKeyRef.current;
+      if (prevKey === nextKey) return;
+      lastWeatherKeyRef.current = nextKey;
+
+      setGlobalWeather(next);
+
+      if (prevKey !== null && allowCutscene) {
+        const meta = WEATHER_META[next.currentWeather];
+        pushLog(
+          `Global weather shifted to ${meta.label} (${meta.tier})!`,
+          next.currentWeather === 'eclipsed' ||
+            next.currentWeather === 'galactic' ||
+            next.currentWeather === 'thunder'
+            ? 'good'
+            : 'info'
+        );
+
+        if (next.currentWeather === 'eclipsed') {
+          soundEngine.playEclipseOpening();
+          setWeatherOpeningCutscene({
+            id: `woc-${Date.now()}`,
+            weather: 'eclipsed',
+          });
+        } else if (next.currentWeather === 'galactic') {
+          soundEngine.playVoidOpening();
+          setWeatherOpeningCutscene({
+            id: `woc-${Date.now()}`,
+            weather: 'galactic',
+          });
+        }
+      }
+    },
+    [pushLog]
+  );
+
+  // Resolve current global weather (Admin Override takes precedence until its durationMs expires)
+  const computeEffectiveWeather = useCallback(
+    (estimatedNow: number): GlobalWeatherState => {
+      const ov = weatherOverrideRef.current;
+      if (ov && estimatedNow < ov.startedAtMs + ov.durationMs) {
+        return ov;
+      }
+      const scheduled = getGlobalWeatherAt(estimatedNow);
+      return {
+        ...scheduled,
+        updatedBy: 'server-schedule',
+        isSynced: true,
+        isAdminOverride: false,
+      };
+    },
+    []
+  );
+
   // Sync global weather immediately when server clock offset calibrates
   useEffect(() => {
-    const nextW = getGlobalWeatherAt(Date.now() + serverOffsetMs);
-    setGlobalWeather({
-      ...nextW,
-      updatedBy: 'server-schedule',
-      isSynced: true,
-    });
-  }, [serverOffsetMs]);
+    const next = computeEffectiveWeather(Date.now() + serverOffsetMs);
+    applyEffectiveWeather(next, false);
+  }, [serverOffsetMs, computeEffectiveWeather, applyEffectiveWeather]);
+
+  // Listen for live Admin Global Weather overrides (/globalState/weather)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const weatherDocRef = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
+    const unsub = onSnapshot(
+      weatherDocRef,
+      (snap) => {
+        const estimatedNow = Date.now() + serverOffsetMs;
+        if (!snap.exists()) {
+          weatherOverrideRef.current = null;
+          applyEffectiveWeather(computeEffectiveWeather(estimatedNow), saveLoaded);
+          return;
+        }
+        const data = snap.data();
+        const wType = data.currentWeather as WeatherType;
+        if (!(wType in WEATHER_META)) {
+          weatherOverrideRef.current = null;
+          return;
+        }
+        const startedTs = data.startedAt as Timestamp | null;
+        const startedAtMs = startedTs ? startedTs.toMillis() : estimatedNow;
+        const durationMs = typeof data.durationMs === 'number' ? data.durationMs : 120000;
+        const cycleId = typeof data.cycleId === 'number' ? data.cycleId : 1;
+        const ovState: GlobalWeatherState = {
+          currentWeather: wType,
+          startedAtMs,
+          durationMs,
+          cycleId,
+          updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : 'admin',
+          isSynced: true,
+          isAdminOverride: true,
+        };
+        weatherOverrideRef.current = ovState;
+        applyEffectiveWeather(computeEffectiveWeather(estimatedNow), true);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
+      }
+    );
+    return unsub;
+  }, [authReady, user, serverOffsetMs, saveLoaded, computeEffectiveWeather, applyEffectiveWeather]);
 
   // Atomically initialize or restock global 5-minute shop
   const restockGlobalShopIfNeeded = useCallback(
@@ -608,24 +723,8 @@ export default function App() {
       setNowTick(now);
 
       const estimatedNow = now + serverOffsetMs;
-      const scheduledWeather = getGlobalWeatherAt(estimatedNow);
-      setGlobalWeather((prev) => {
-        if (prev.cycleId !== scheduledWeather.cycleId) {
-          pushLog(
-            `Global weather shifted to ${WEATHER_META[scheduledWeather.currentWeather].label}!`,
-            scheduledWeather.currentWeather === 'galactic' ||
-              scheduledWeather.currentWeather === 'thunder'
-              ? 'good'
-              : 'info'
-          );
-          return {
-            ...scheduledWeather,
-            updatedBy: 'server-schedule',
-            isSynced: true,
-          };
-        }
-        return prev;
-      });
+      const effectiveWeather = computeEffectiveWeather(estimatedNow);
+      applyEffectiveWeather(effectiveWeather, true);
 
       if (
         globalShop.isSynced &&
@@ -640,11 +739,10 @@ export default function App() {
         lastRollAtRef.current = now;
 
         const activeCargo = cargoRef.current;
-        const currentW = scheduledWeather.currentWeather;
+        const currentW = effectiveWeather.currentWeather;
 
         if (activeCargo.length > 0) {
           if (elapsedMs >= 15000) {
-            // Tab was backgrounded or device slept: grant mutations along real global weather, never drop cargo
             const offlineResult = simulateOfflineCargoMutations(
               activeCargo,
               estimatedNow - elapsedMs,
@@ -674,7 +772,7 @@ export default function App() {
                 anyMutated = true;
                 newMuts.forEach((m) => {
                   newlyMutatedLabels.push(MUTATIONS[m].name);
-                  if (m === 'struck' || m === 'voided' || m === 'starstruck') {
+                  if (m === 'struck' || m === 'voided' || m === 'starstruck' || m === 'eclipsed') {
                     triggeredCutscene = {
                       id: `cs-${now}-${pkg.id}-${m}`,
                       packageId: pkg.id,
@@ -696,6 +794,7 @@ export default function App() {
               if (cs.mutation === 'struck') soundEngine.playThunderStrike();
               else if (cs.mutation === 'voided') soundEngine.playVoidCutscene();
               else if (cs.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
+              else if (cs.mutation === 'eclipsed') soundEngine.playEclipsedMutation();
             } else if (anyMutated) {
               soundEngine.playMutation();
             }
@@ -753,9 +852,15 @@ export default function App() {
         }).catch(() => {});
       }
 
-      // Random House arrival
+      // Random House arrival (1/10 Golden House for 2X Cash)
       if (now >= nextHouseAtRef.current) {
         nextHouseAtRef.current = now + getRandomHouseDelayMs(vehicleIdRef.current);
+        const nextHouseType: HouseType = Math.random() < GOLDEN_HOUSE_CHANCE ? 'golden' : 'normal';
+        houseTypeRef.current = nextHouseType;
+        setHouseType(nextHouseType);
+        if (nextHouseType === 'golden') {
+          pushLog('Golden House spotted ahead — next delivery pays 2X Cash!', 'good');
+        }
         houseDeliveredRef.current = false;
         houseProgressRef.current = 0;
         setHouseProgress(0);
@@ -776,6 +881,8 @@ export default function App() {
     unlockedSkins,
     packagesDelivered,
     totalEarned,
+    computeEffectiveWeather,
+    applyEffectiveWeather,
     restockGlobalShopIfNeeded,
     pushLog,
   ]);
@@ -798,33 +905,47 @@ export default function App() {
 
       if (next >= 0.44 && !houseDeliveredRef.current) {
         houseDeliveredRef.current = true;
+        const isGoldenHouse = houseTypeRef.current === 'golden';
         const unlocked = cargoRef.current.filter((p) => !p.locked);
         if (unlocked.length > 0) {
           const chosen = unlocked[Math.floor(Math.random() * unlocked.length)];
-          const payout = calculatePackageValue(chosen);
+          const baseVal = calculatePackageValue(chosen);
+          const payout = Math.round(baseVal * (isGoldenHouse ? 2 : 1) * 100) / 100;
           setCargo((c) => c.filter((p) => p.id !== chosen.id));
           setCash((prevCash) => Math.round((prevCash + payout) * 100) / 100);
           setPackagesDelivered((d) => d + 1);
           setTotalEarned((e) => Math.round((e + payout) * 100) / 100);
-          soundEngine.playDelivery();
+          if (isGoldenHouse) {
+            soundEngine.playGoldenDelivery();
+          } else {
+            soundEngine.playDelivery();
+          }
           setLastDeliveredEvent({
             id: `deliv-${Date.now()}`,
             payout,
             packageId: chosen.id,
             mutationsCount: chosen.mutations.length,
+            isGoldenHouse,
           });
           const mutText =
             chosen.mutations.length > 0
               ? ` (${chosen.mutations.map((m) => MUTATIONS[m].name).join(' + ')})`
               : '';
           pushLog(
-            `Delivered ${PACKAGE_CATALOG[chosen.type].name}${mutText} for +${formatMoney(payout)}.`,
+            isGoldenHouse
+              ? `Golden House 2X! Delivered ${PACKAGE_CATALOG[chosen.type].name}${mutText} for +${formatMoney(payout)}!`
+              : `Delivered ${PACKAGE_CATALOG[chosen.type].name}${mutText} for +${formatMoney(payout)}.`,
             'good'
           );
         } else if (cargoRef.current.length > 0) {
           pushLog('Passed a house, but all cargo is locked.', 'info');
         } else {
-          pushLog('Passed a roadside house with an empty truck bed.', 'info');
+          pushLog(
+            isGoldenHouse
+              ? 'Passed a Golden House (2X Cash) with an empty truck bed!'
+              : 'Passed a roadside house with an empty truck bed.',
+            'info'
+          );
         }
       }
 
@@ -1050,11 +1171,63 @@ export default function App() {
     [pushLog]
   );
 
+  const isAdmin = Boolean(user?.email && user.email.toLowerCase() === ADMIN_EMAIL);
+
+  const handleAdminSetWeather = async (nextWeather: WeatherType, durationMs: number) => {
+    if (!user || !isAdmin || adminBusy) return;
+    setAdminBusy(true);
+    const weatherDocRef = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(weatherDocRef);
+        if (!snap.exists()) {
+          tx.set(weatherDocRef, {
+            currentWeather: nextWeather,
+            startedAt: serverTimestamp(),
+            durationMs,
+            cycleId: 1,
+            updatedBy: user.uid,
+          });
+        } else {
+          const prevCycle = typeof snap.data().cycleId === 'number' ? snap.data().cycleId : 1;
+          tx.update(weatherDocRef, {
+            currentWeather: nextWeather,
+            startedAt: serverTimestamp(),
+            durationMs,
+            cycleId: prevCycle + 1,
+            updatedBy: user.uid,
+          });
+        }
+      });
+      setAdminPanelOpen(false);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
+      pushLog('Admin weather override failed. Check permissions.', 'warn');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleAdminClearOverride = async () => {
+    if (!user || !isAdmin || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      await deleteDoc(doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID));
+      setAdminPanelOpen(false);
+      pushLog('Admin override cleared — returned to automatic global weather schedule.', 'info');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
   const hasStarredInStock = starredPackages.some((t) =>
     t === 'rare' || t === 'golden' || t === 'void' ? globalShop.stock[t] > 0 : false
   );
 
   const weatherMeta = WEATHER_META[globalWeather.currentWeather];
+  const weatherTier = WEATHER_TIERS[weatherMeta.tier];
   const restockRemainingMs = useMemo(() => {
     const refNow = nowTick + serverOffsetMs;
     return Math.min(
@@ -1071,6 +1244,8 @@ export default function App() {
       ? CloudLightning
       : globalWeather.currentWeather === 'galactic'
       ? Sparkles
+      : globalWeather.currentWeather === 'night'
+      ? Moon
       : globalWeather.currentWeather === 'rainy'
       ? CloudRain
       : globalWeather.currentWeather === 'snowy'
@@ -1087,9 +1262,11 @@ export default function App() {
             equippedSkin="rusty"
             cargo={[]}
             houseIncomingProgress={null}
+            houseType="normal"
             lastDeliveredEvent={null}
             lastMutationEvent={null}
             lastCutsceneEvent={null}
+            weatherOpeningCutscene={null}
             lastFallEvent={null}
             onToggleLock={() => {}}
           />
@@ -1138,6 +1315,16 @@ export default function App() {
             <div className="flex items-center gap-1.5">
               <WeatherIcon className="w-4 h-4" style={{ color: weatherMeta.accentHex }} />
               <span className="font-semibold text-white">{weatherMeta.label}</span>
+              <span
+                className="text-[10px] font-bold px-1.5 py-0.5 border"
+                style={{
+                  color: weatherTier.colorHex,
+                  borderColor: weatherTier.colorHex,
+                }}
+                title={`${weatherTier.label}: ${weatherTier.tagline}`}
+              >
+                {weatherTier.label}
+              </span>
             </div>
 
             <span aria-hidden="true" className="text-slate-700">|</span>
@@ -1156,6 +1343,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setAdminPanelOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 border border-rose-500/70 bg-rose-950/50 hover:bg-rose-900/60 text-xs font-semibold text-rose-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5 text-rose-400" />
+                Admin Panel
+              </button>
+            )}
+
             <button
               type="button"
               onClick={toggleMute}
@@ -1218,9 +1416,11 @@ export default function App() {
             equippedSkin={equippedSkin}
             cargo={cargo}
             houseIncomingProgress={houseProgress}
+            houseType={houseType}
             lastDeliveredEvent={lastDeliveredEvent}
             lastMutationEvent={lastMutationEvent}
             lastCutsceneEvent={lastCutsceneEvent}
+            weatherOpeningCutscene={weatherOpeningCutscene}
             lastFallEvent={lastFallEvent}
             onToggleLock={handleToggleLock}
           />
@@ -1246,6 +1446,12 @@ export default function App() {
                   <WeatherIcon className="w-3.5 h-3.5" style={{ color: weatherMeta.accentHex }} />
                   <span className="font-pixel text-xs text-[#F4F1EA]">
                     {weatherMeta.label} Odds
+                  </span>
+                  <span
+                    className="text-[10px] font-bold"
+                    style={{ color: weatherTier.colorHex }}
+                  >
+                    ({weatherTier.label})
                   </span>
                 </div>
                 <span className="font-mono-num text-[11px] text-slate-400">
@@ -1370,6 +1576,18 @@ export default function App() {
         onDeductChestCost={handleDeductChestCost}
         onOpenChestResult={handleOpenChestResult}
       />
+
+      {/* Admin Panel Modal (codompic@gmail.com only) */}
+      {isAdmin && (
+        <AdminPanelModal
+          open={adminPanelOpen}
+          currentWeather={globalWeather}
+          busy={adminBusy}
+          onClose={() => setAdminPanelOpen(false)}
+          onSetWeather={handleAdminSetWeather}
+          onClearOverride={handleAdminClearOverride}
+        />
+      )}
     </div>
   );
 }

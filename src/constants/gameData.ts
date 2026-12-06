@@ -10,8 +10,12 @@ import {
   SkinRarity,
   VehicleDefinition,
   VehicleId,
+  WeatherRarityTier,
   WeatherType,
 } from '../types/game';
+
+export const ADMIN_EMAIL = 'codompic@gmail.com';
+export const GOLDEN_HOUSE_CHANCE = 0.1; // 1/10 chance for a 2X Cash Golden House
 
 export const DEFAULT_PACKAGE_PRICE = 10;
 export const STARTING_CASH = 20;
@@ -314,6 +318,46 @@ export function rollCommonChestSkin(): SkinId {
   return 'metal';
 }
 
+export const WEATHER_TIERS: Record<
+  WeatherRarityTier,
+  {
+    label: WeatherRarityTier;
+    tagline: string;
+    colorHex: string;
+  }
+> = {
+  Common: {
+    label: 'Common',
+    tagline: 'Are normal',
+    colorHex: '#94a3b8',
+  },
+  Rare: {
+    label: 'Rare',
+    tagline: 'Happens sometimes',
+    colorHex: '#38bdf8',
+  },
+  Legendary: {
+    label: 'Legendary',
+    tagline: 'Pretty rare',
+    colorHex: '#c084fc',
+  },
+  Million: {
+    label: 'Million',
+    tagline: 'SUPER RARE',
+    colorHex: '#fb7185',
+  },
+};
+
+export const WEATHER_ORDER: WeatherType[] = [
+  'sunny',
+  'rainy',
+  'snowy',
+  'night',
+  'thunder',
+  'galactic',
+  'eclipsed',
+];
+
 export const WEATHER_META: Record<
   WeatherType,
   {
@@ -323,16 +367,18 @@ export const WEATHER_META: Record<
     skyBottom: string;
     horizon: string;
     accentHex: string;
+    tier: WeatherRarityTier;
     rarityLabel: string;
   }
 > = {
   rainy: {
-    label: 'Rainy',
+    label: 'Rain',
     shortDesc: 'Storm clouds roll across the interstate.',
     skyTop: '#1b263b',
     skyBottom: '#3e5169',
     horizon: '#2d3b4e',
     accentHex: '#60a5fa',
+    tier: 'Common',
     rarityLabel: 'Common',
   },
   sunny: {
@@ -342,6 +388,7 @@ export const WEATHER_META: Record<
     skyBottom: '#89c4eb',
     horizon: '#e8b974',
     accentHex: '#f59e0b',
+    tier: 'Common',
     rarityLabel: 'Common',
   },
   snowy: {
@@ -351,25 +398,48 @@ export const WEATHER_META: Record<
     skyBottom: '#9db4c8',
     horizon: '#cad7e3',
     accentHex: '#bae6fd',
+    tier: 'Common',
+    rarityLabel: 'Common',
+  },
+  night: {
+    label: 'Night',
+    shortDesc: 'Midnight stars watch over the darkened highway.',
+    skyTop: '#060913',
+    skyBottom: '#141e33',
+    horizon: '#0d1524',
+    accentHex: '#818cf8',
+    tier: 'Common',
     rarityLabel: 'Common',
   },
   thunder: {
-    label: 'Thunder',
+    label: 'Lightning',
     shortDesc: 'Crackling lightning & heavy rain batter cargo.',
     skyTop: '#0d1324',
     skyBottom: '#2a2b4a',
     horizon: '#1b1d33',
     accentHex: '#38bdf8',
+    tier: 'Rare',
     rarityLabel: 'Rare',
   },
   galactic: {
-    label: 'Galactic',
+    label: 'Void',
     shortDesc: 'Cosmic rifts & shooting stars bend highway reality.',
     skyTop: '#050314',
     skyBottom: '#241142',
     horizon: '#140a29',
     accentHex: '#e879f9',
-    rarityLabel: 'Ultra Rare',
+    tier: 'Legendary',
+    rarityLabel: 'Legendary',
+  },
+  eclipsed: {
+    label: 'Eclipsed',
+    shortDesc: 'The moon swallows the sun in blinding crimson totality.',
+    skyTop: '#0e020d',
+    skyBottom: '#3b0b1e',
+    horizon: '#240715',
+    accentHex: '#fb7185',
+    tier: 'Million',
+    rarityLabel: 'Million',
   },
 };
 
@@ -428,6 +498,15 @@ export const MUTATIONS: Record<MutationId, MutationDefinition> = {
     badgeColor: '#e0f2fe',
     description: 'Capped in fresh powder snow for top collector value.',
   },
+  dark: {
+    id: 'dark',
+    name: 'Dark',
+    weather: 'night',
+    multiplier: 1.3,
+    denominator: 3,
+    badgeColor: '#818cf8',
+    description: 'Shadow-infused midnight cargo pulsing with deep indigo.',
+  },
   struck: {
     id: 'struck',
     name: 'Struck',
@@ -455,14 +534,25 @@ export const MUTATIONS: Record<MutationId, MutationDefinition> = {
     badgeColor: '#fde047',
     description: 'Blessed by a falling star with radiant celestial dust.',
   },
+  eclipsed: {
+    id: 'eclipsed',
+    name: 'Eclipsed',
+    weather: 'eclipsed',
+    multiplier: 6.2,
+    denominator: 4,
+    badgeColor: '#fb7185',
+    description: 'Crowned by solar totality with burning crimson-gold fire.',
+  },
 };
 
 export const WEATHER_MUTATIONS: Record<WeatherType, MutationId[]> = {
   rainy: ['soggy', 'wet'],
   sunny: ['dried', 'sundried'],
   snowy: ['cold', 'snowed'],
-  thunder: ['struck', 'soggy', 'wet'], // Rain mutations are in Thunder too!
+  night: ['dark'],
+  thunder: ['struck', 'soggy', 'wet'],
   galactic: ['voided', 'starstruck'],
+  eclipsed: ['eclipsed'],
 };
 
 export function calculatePackageMultiplier(mutations: MutationId[]): number {
@@ -527,15 +617,17 @@ export function getRandomWeatherDurationMs(): number {
 }
 
 const WEATHER_WEIGHTS: { type: WeatherType; weight: number }[] = [
-  { type: 'sunny', weight: 32 },
-  { type: 'rainy', weight: 32 },
-  { type: 'snowy', weight: 23.5 },
-  { type: 'thunder', weight: 10 },
-  { type: 'galactic', weight: 2.5 },
+  { type: 'sunny', weight: 22 },     // Common
+  { type: 'rainy', weight: 22 },     // Common
+  { type: 'snowy', weight: 22 },     // Common
+  { type: 'night', weight: 22 },     // Common
+  { type: 'thunder', weight: 10 },   // Rare
+  { type: 'galactic', weight: 1.98 }, // Legendary
+  { type: 'eclipsed', weight: 0.02 }, // Million (SUPER RARE)
 ];
 
 export function pickNextWeather(current?: WeatherType, randVal = Math.random()): WeatherType {
-  // Weighted rarity: Sunny/Rainy/Snowy common, Thunder rare (~10%), Galactic REALLY RARE (~2.5%)
+  // Common (Sunny/Rain/Snowy/Night), Rare (Lightning), Legendary (Void), Million (Eclipsed)
   const pool = current ? WEATHER_WEIGHTS.filter((w) => w.type !== current) : WEATHER_WEIGHTS;
   const total = pool.reduce((sum, item) => sum + item.weight, 0);
   let r = randVal * total;

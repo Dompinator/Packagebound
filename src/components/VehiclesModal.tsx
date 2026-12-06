@@ -96,17 +96,18 @@ export const VehiclesModal: React.FC<VehiclesModalProps> = ({
     setSpinning(true);
     setReelOffsetPx(0);
 
-    const containerWidth = viewportRef.current?.clientWidth || 560;
-    const centerX = containerWidth / 2;
-    const jitter = Math.round((Math.random() - 0.5) * 44);
-    const targetOffset =
-      WIN_INDEX * REEL_STEP + REEL_CARD_W / 2 - centerX + jitter;
+    const jitter = Math.round((Math.random() - 0.5) * 32);
+    const winCardCenterX = WIN_INDEX * REEL_STEP + REEL_CARD_W / 2 + jitter;
 
     const durationMs = 5000;
     const startTime = performance.now();
     let lastTickSlot = -1;
 
     const animate = (now: number) => {
+      const liveWidth = viewportRef.current?.clientWidth || 680;
+      const liveCenterX = liveWidth / 2;
+      const targetOffset = winCardCenterX - liveCenterX;
+
       const elapsed = now - startTime;
       const t = Math.min(1, elapsed / durationMs);
       const eased = 1 - Math.pow(1 - t, 4.3);
@@ -114,7 +115,7 @@ export const VehiclesModal: React.FC<VehiclesModalProps> = ({
 
       setReelOffsetPx(currentOffset);
 
-      const pointerWorldX = currentOffset + centerX;
+      const pointerWorldX = currentOffset + liveCenterX;
       const currentSlot = Math.floor(pointerWorldX / REEL_STEP);
       if (currentSlot !== lastTickSlot) {
         lastTickSlot = currentSlot;

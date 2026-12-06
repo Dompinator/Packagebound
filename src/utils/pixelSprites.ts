@@ -57,18 +57,27 @@ export function drawPixelPackage(
     highlight = '#f3a65e';
     tape = '#fde09e';
   }
+  if (muts.has('dark') && isCardboard) {
+    fill = '#2e294e';
+    shade = '#181430';
+    highlight = '#544d8a';
+    tape = '#818cf8';
+  }
   if (muts.has('cold')) {
     highlight = '#bce3f7';
   }
 
   // Outer aura / outline
-  if (pkg.type === 'rare' && (hovered || muts.has('voided') || pkg.locked)) {
+  if (pkg.type === 'rare' && (hovered || muts.has('voided') || muts.has('eclipsed') || pkg.locked)) {
     ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.fillRect(px - 2, py - 2, w + 4, h + 4);
   }
 
   if (hovered) {
     ctx.fillStyle = '#fde047';
+    ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
+  } else if (muts.has('eclipsed')) {
+    ctx.fillStyle = (tick >> 2) % 2 === 0 ? '#fb7185' : '#fbbf24';
     ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
   } else if (muts.has('voided')) {
     ctx.fillStyle = (tick >> 3) % 2 === 0 ? '#c084fc' : '#7e22ce';
@@ -197,6 +206,28 @@ export function drawPixelPackage(
     ctx.fillRect(px + 11, py - 2 + tw, 3, 1);
     ctx.fillStyle = '#fef9c3';
     ctx.fillRect(px + 2, py - 2, 1, 1);
+  }
+
+  // Dark: indigo shadow wisps
+  if (muts.has('dark')) {
+    const shift = (tick >> 3) % 3;
+    ctx.fillStyle = '#6366f1';
+    ctx.fillRect(px + 1, py + 2 + shift, 2, 1);
+    ctx.fillRect(px + w - 3, py + 7 - shift, 2, 1);
+    ctx.fillStyle = '#c7d2fe';
+    ctx.fillRect(px + 7, py - 2, 2, 1);
+  }
+
+  // Eclipsed: mini solar corona ring & crimson-gold embers
+  if (muts.has('eclipsed')) {
+    const f = (tick >> 2) % 4;
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(px + 6, py + 4, 4, 4);
+    ctx.fillStyle = '#09020a';
+    ctx.fillRect(px + 7, py + 5, 2, 2);
+    ctx.fillStyle = '#fb7185';
+    ctx.fillRect(px + f * 4, py - 3, 2, 2);
+    ctx.fillRect(px + w - 2 - f * 3, py + h, 2, 2);
   }
 
   // Locked padlock badge

@@ -9,9 +9,11 @@ import {
 } from '../constants/gameData';
 import {
   CargoPackage,
+  HouseType,
   MutationCutsceneEvent,
   SkinId,
   VehicleId,
+  WeatherOpeningCutsceneEvent,
   WeatherType,
 } from '../types/game';
 import { drawPixelPackage, drawVehicle } from '../utils/pixelSprites';
@@ -25,17 +27,20 @@ interface HighwayCanvasProps {
   equippedSkin: SkinId;
   cargo: CargoPackage[];
   houseIncomingProgress: number | null;
+  houseType: HouseType;
   lastDeliveredEvent: {
     id: string;
     payout: number;
     packageId: string;
     mutationsCount: number;
+    isGoldenHouse?: boolean;
   } | null;
   lastMutationEvent: {
     id: string;
     label: string;
   } | null;
   lastCutsceneEvent: MutationCutsceneEvent | null;
+  weatherOpeningCutscene: WeatherOpeningCutsceneEvent | null;
   lastFallEvent: {
     id: string;
   } | null;
@@ -73,7 +78,14 @@ interface FlyingParcel {
 interface ActiveCutscene {
   id: string;
   packageId: string;
-  mutation: 'struck' | 'voided' | 'starstruck';
+  mutation: 'struck' | 'voided' | 'starstruck' | 'eclipsed';
+  progress: number;
+  durationFrames: number;
+}
+
+interface ActiveWeatherOpening {
+  id: string;
+  weather: 'galactic' | 'eclipsed';
   progress: number;
   durationFrames: number;
 }
@@ -133,6 +145,10 @@ function createWeatherParticles(weather: WeatherType, canvasW = DEFAULT_INTERNAL
       ? 55
       : weather === 'galactic'
       ? 35
+      : weather === 'eclipsed'
+      ? 46
+      : weather === 'night'
+      ? 18
       : 10;
   const count = Math.round(baseCount * scale);
   for (let i = 0; i < count; i++) {
@@ -146,7 +162,9 @@ function createWeatherParticles(weather: WeatherType, canvasW = DEFAULT_INTERNAL
           ? -2.8
           : weather === 'snowy'
           ? -0.8 - Math.random() * 0.6
-          : weather === 'galactic'
+          : weather === 'eclipsed'
+          ? -0.55 - Math.random() * 0.5
+          : weather === 'galactic' || weather === 'night'
           ? -0.35 - Math.random() * 0.4
           : -0.2,
       vy:
@@ -156,11 +174,13 @@ function createWeatherParticles(weather: WeatherType, canvasW = DEFAULT_INTERNAL
           ? 4.8 + Math.random() * 1.5
           : weather === 'snowy'
           ? 0.65 + Math.random() * 0.6
-          : weather === 'galactic'
+          : weather === 'eclipsed'
+          ? -0.45 - Math.random() * 0.55
+          : weather === 'galactic' || weather === 'night'
           ? (Math.random() - 0.5) * 0.25
           : 0,
       size:
-        weather === 'snowy' || weather === 'galactic'
+        weather === 'snowy' || weather === 'galactic' || weather === 'eclipsed'
           ? Math.random() > 0.65
             ? 2
             : 1
@@ -177,9 +197,11 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   equippedSkin,
   cargo,
   houseIncomingProgress,
+  houseType,
   lastDeliveredEvent,
   lastMutationEvent,
   lastCutsceneEvent,
+  weatherOpeningCutscene,
   lastFallEvent,
   onToggleLock,
 }) => {
@@ -199,6 +221,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   const skinRef = useRef<SkinId>(equippedSkin);
   const cargoRef = useRef<CargoPackage[]>(cargo);
   const houseProgressRef = useRef<number | null>(houseIncomingProgress);
+  const houseTypeRef = useRef<HouseType>(houseType);
   const hoveredPkgIdRef = useRef<string | null>(hoveredPkgId);
 
   weatherRef.current = weather;
@@ -206,11 +229,13 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   skinRef.current = equippedSkin;
   cargoRef.current = cargo;
   houseProgressRef.current = houseIncomingProgress;
+  houseTypeRef.current = houseType;
   hoveredPkgIdRef.current = hoveredPkgId;
 
   const bannersRef = useRef<FloatingBanner[]>([]);
   const flyingParcelsRef = useRef<FlyingParcel[]>([]);
   const cutscenesRef = useRef<ActiveCutscene[]>([]);
+  const weatherOpeningRef = useRef<ActiveWeatherOpening | null>(null);
   const exhaustRef = useRef<Particle[]>([]);
   const weatherParticlesRef = useRef<Particle[]>(createWeatherParticles(weather));
 
@@ -246,12 +271,14 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     const cx = Math.round(internalWRef.current / 2);
     bannersRef.current.push({
       id: lastDeliveredEvent.id,
-      text: `+${formatMoney(lastDeliveredEvent.payout)}`,
-      x: cx + 2,
+      text: lastDeliveredEvent.isGoldenHouse
+        ? `+${formatMoney(lastDeliveredEvent.payout)} (2X GOLD!)`
+        : `+${formatMoney(lastDeliveredEvent.payout)}`,
+      x: lastDeliveredEvent.isGoldenHouse ? cx - 34 : cx + 2,
       y: 66,
-      color: '#34d399',
+      color: lastDeliveredEvent.isGoldenHouse ? '#fde047' : '#34d399',
       life: 0,
-      maxLife: 95,
+      maxLife: 105,
     });
     flyingParcelsRef.current.push({
       pkg: {
@@ -268,6 +295,22 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       progress: 0,
     });
   }, [lastDeliveredEvent]);
+
+  const hasIncomingHouse = houseIncomingProgress !== null;
+  useEffect(() => {
+    if (hasIncomingHouse && houseType === 'golden') {
+      const cx = Math.round(internalWRef.current / 2);
+      bannersRef.current.push({
+        id: `golden-ahead-${Date.now()}`,
+        text: 'GOLDEN HOUSE! 2X CASH!',
+        x: cx - 56,
+        y: 52,
+        color: '#fde047',
+        life: 0,
+        maxLife: 120,
+      });
+    }
+  }, [hasIncomingHouse, houseType]);
 
   useEffect(() => {
     if (!lastMutationEvent) return;
@@ -290,7 +333,9 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ? 48
         : lastCutsceneEvent.mutation === 'starstruck'
         ? 76
-        : 88; // voided cosmic portal cutscene
+        : lastCutsceneEvent.mutation === 'eclipsed'
+        ? 98
+        : 88;
     cutscenesRef.current.push({
       id: lastCutsceneEvent.id,
       packageId: lastCutsceneEvent.packageId,
@@ -299,6 +344,16 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       durationFrames,
     });
   }, [lastCutsceneEvent]);
+
+  useEffect(() => {
+    if (!weatherOpeningCutscene) return;
+    weatherOpeningRef.current = {
+      id: weatherOpeningCutscene.id,
+      weather: weatherOpeningCutscene.weather,
+      progress: 0,
+      durationFrames: weatherOpeningCutscene.weather === 'eclipsed' ? 260 : 220,
+    };
+  }, [weatherOpeningCutscene]);
 
   useEffect(() => {
     if (!lastFallEvent) return;
@@ -336,6 +391,28 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       const viewW = internalWRef.current;
 
+      // Camera shake during weather opening cutscenes
+      let shakeX = 0;
+      let shakeY = 0;
+      const activeOpening = weatherOpeningRef.current;
+      if (activeOpening) {
+        const ot = activeOpening.progress / activeOpening.durationFrames;
+        if (activeOpening.weather === 'eclipsed') {
+          if (ot >= 0.36 && ot <= 0.62) {
+            const amp = ot >= 0.42 && ot <= 0.54 ? 3 : 1.5;
+            shakeX = Math.round((Math.random() - 0.5) * 2 * amp);
+            shakeY = Math.round((Math.random() - 0.5) * 2 * amp);
+          }
+        } else if (activeOpening.weather === 'galactic') {
+          if (ot >= 0.25 && ot <= 0.68) {
+            shakeX = Math.round((Math.random() - 0.5) * 3);
+            shakeY = Math.round((Math.random() - 0.5) * 3);
+          }
+        }
+      }
+
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
       ctx.imageSmoothingEnabled = false;
       const meta = WEATHER_META[curWeather];
 
@@ -344,7 +421,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       skyGrad.addColorStop(0, meta.skyTop);
       skyGrad.addColorStop(1, meta.skyBottom);
       ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, viewW, 98);
+      ctx.fillRect(-4, -4, viewW + 8, 102);
 
       // Ambient Thunder flash
       if (curWeather === 'thunder' && tick % 210 > 205) {
@@ -352,7 +429,26 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillRect(0, 0, viewW, 98);
       }
 
-      // Galactic starfield & nebula glow
+      // Night starfield & crescent moon
+      if (curWeather === 'night') {
+        const starCount = Math.round((28 * viewW) / DEFAULT_INTERNAL_W);
+        for (let s = 0; s < starCount; s++) {
+          const sx = (s * 53 + 17) % viewW;
+          const sy = (s * 23 + 5) % 82;
+          const blink = ((tick >> 5) + s) % 6 === 0;
+          ctx.fillStyle = blink ? '#c7d2fe' : '#f8fafc';
+          ctx.fillRect(sx, sy, 1, 1);
+        }
+        const moonX = viewW - 58;
+        ctx.fillStyle = 'rgba(199, 210, 254, 0.16)';
+        ctx.fillRect(moonX - 3, 10, 22, 22);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(moonX, 13, 16, 16);
+        ctx.fillStyle = meta.skyTop;
+        ctx.fillRect(moonX + 5, 11, 13, 14);
+      }
+
+      // Galactic (Void) starfield, nebula & rift glow
       if (curWeather === 'galactic') {
         const starCount = Math.round((34 * viewW) / DEFAULT_INTERNAL_W);
         for (let s = 0; s < starCount; s++) {
@@ -368,6 +464,39 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillRect(Math.round(viewW * 0.6), 26, 86, 18);
       }
 
+      // Eclipsed sky: stars + persistent blazing Total Solar Eclipse
+      if (curWeather === 'eclipsed') {
+        const starCount = Math.round((24 * viewW) / DEFAULT_INTERNAL_W);
+        for (let s = 0; s < starCount; s++) {
+          const sx = (s * 41 + 9) % viewW;
+          const sy = (s * 31 + 6) % 78;
+          ctx.fillStyle = s % 2 === 0 ? '#fda4af' : '#fde68a';
+          ctx.fillRect(sx, sy, 1, 1);
+        }
+        const ex = Math.round(viewW * 0.5);
+        const ey = 32;
+        const pulse = (tick >> 3) % 2;
+        ctx.fillStyle = 'rgba(251, 113, 133, 0.22)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 22 + pulse * 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 15 + pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#070208';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 11, 0, Math.PI * 2);
+        ctx.fill();
+        // Diamond ring sparkle
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ex + 9, ey - 8, 3, 3);
+      }
+
       // Sun
       if (curWeather === 'sunny') {
         const sunX = viewW - 64;
@@ -380,7 +509,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       }
 
       // Clouds
-      if (curWeather !== 'galactic') {
+      if (curWeather !== 'galactic' && curWeather !== 'night' && curWeather !== 'eclipsed') {
         const baseClouds = curWeather === 'sunny' ? 3 : 5;
         const cloudCount = Math.max(baseClouds, Math.round((baseClouds * viewW) / DEFAULT_INTERNAL_W));
         for (let i = 0; i < cloudCount; i++) {
@@ -410,6 +539,10 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           ? '#7c5d58'
           : curWeather === 'snowy'
           ? '#64748b'
+          : curWeather === 'night'
+          ? '#1e293b'
+          : curWeather === 'eclipsed'
+          ? '#2e0c1b'
           : curWeather === 'galactic'
           ? '#1e1038'
           : '#334155';
@@ -433,6 +566,10 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       ctx.fillStyle =
         curWeather === 'snowy'
           ? '#cbd5e1'
+          : curWeather === 'night'
+          ? '#12221b'
+          : curWeather === 'eclipsed'
+          ? '#26111c'
           : curWeather === 'galactic'
           ? '#1a1130'
           : curWeather === 'rainy' || curWeather === 'thunder'
@@ -448,6 +585,10 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillStyle =
           curWeather === 'snowy'
             ? '#335c4e'
+            : curWeather === 'night'
+            ? '#0f3320'
+            : curWeather === 'eclipsed'
+            ? '#3d1527'
             : curWeather === 'galactic'
             ? '#311b59'
             : curWeather === 'rainy' || curWeather === 'thunder'
@@ -474,27 +615,45 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillStyle = '#3f2e21';
       }
 
-      // 4. Roadside House
+      // 4. Roadside House (Normal or 1/10 Golden House with 2X Cash)
       if (curHouseProgress !== null) {
         const hx = Math.round((viewW + 20) - curHouseProgress * (viewW + 110));
         const hy = 52;
+        const isGolden = houseTypeRef.current === 'golden';
 
-        ctx.fillStyle = curWeather === 'snowy' ? '#e2e8f0' : '#3f6212';
+        ctx.fillStyle = isGolden
+          ? '#ca8a04'
+          : curWeather === 'snowy'
+          ? '#e2e8f0'
+          : '#3f6212';
         ctx.fillRect(hx - 10, hy + 38, 82, 8);
 
-        ctx.fillStyle = '#7f1d1d';
+        // Chimney & smoke
+        ctx.fillStyle = isGolden ? '#a16207' : '#7f1d1d';
         ctx.fillRect(hx + 40, hy - 3, 8, 16);
         const smokeY = hy - 7 - ((tick >> 4) % 7);
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+        ctx.fillStyle = isGolden ? 'rgba(254, 240, 138, 0.85)' : 'rgba(226, 232, 240, 0.72)';
         ctx.fillRect(hx + 42, smokeY, 4, 3);
         ctx.fillRect(hx + 40, smokeY - 5, 3, 2);
 
-        ctx.fillStyle = '#f5e6c8';
+        // House walls
+        ctx.fillStyle = isGolden ? '#facc15' : '#f5e6c8';
         ctx.fillRect(hx, hy + 12, 58, 28);
-        ctx.fillStyle = '#d6c3a1';
+        ctx.fillStyle = isGolden ? '#eab308' : '#d6c3a1';
         ctx.fillRect(hx + 46, hy + 12, 12, 28);
 
-        ctx.fillStyle = curWeather === 'snowy' ? '#f8fafc' : '#991b1b';
+        if (isGolden) {
+          // Gold wall shimmer trim
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillRect(hx, hy + 12, 46, 2);
+        }
+
+        // Roof
+        ctx.fillStyle = isGolden
+          ? '#b45309'
+          : curWeather === 'snowy'
+          ? '#f8fafc'
+          : '#991b1b';
         ctx.beginPath();
         ctx.moveTo(hx - 5, hy + 14);
         ctx.lineTo(hx + 29, hy - 5);
@@ -502,19 +661,40 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.closePath();
         ctx.fill();
 
-        ctx.fillStyle = '#78350f';
+        if (isGolden) {
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+
+        // Door & lit windows
+        ctx.fillStyle = isGolden ? '#713f12' : '#78350f';
         ctx.fillRect(hx + 23, hy + 22, 11, 18);
-        ctx.fillStyle = '#fde047';
+        ctx.fillStyle = isGolden ? '#ffffff' : '#fde047';
         ctx.fillRect(hx + 7, hy + 19, 10, 9);
         ctx.fillRect(hx + 39, hy + 19, 10, 9);
         ctx.fillStyle = '#78350f';
         ctx.fillRect(hx + 11, hy + 19, 2, 9);
         ctx.fillRect(hx + 7, hy + 23, 10, 1);
 
-        ctx.fillStyle = '#475569';
+        // Mailbox
+        ctx.fillStyle = isGolden ? '#fde047' : '#475569';
         ctx.fillRect(hx - 8, hy + 30, 2, 10);
-        ctx.fillStyle = '#dc2626';
+        ctx.fillStyle = isGolden ? '#fef08a' : '#dc2626';
         ctx.fillRect(hx - 11, hy + 27, 7, 4);
+
+        // Golden House 2X sign & floating sparkles
+        if (isGolden) {
+          const sp = (tick >> 3) % 4;
+          ctx.fillStyle = '#09090b';
+          ctx.fillRect(hx + 20, hy + 1, 18, 9);
+          ctx.fillStyle = '#fde047';
+          ctx.font = 'bold 7px monospace';
+          ctx.fillText('2X$', hx + 22, hy + 8);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(hx - 4 + sp * 16, hy + 4, 2, 2);
+          ctx.fillRect(hx + 52 - sp * 10, hy + 16, 2, 2);
+        }
       }
 
       // 5. Guardrail & Highway Asphalt
@@ -532,6 +712,10 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       ctx.fillStyle =
         curWeather === 'rainy' || curWeather === 'thunder'
           ? '#1e2430'
+          : curWeather === 'night'
+          ? '#181c28'
+          : curWeather === 'eclipsed'
+          ? '#221420'
           : curWeather === 'galactic'
           ? '#1b1729'
           : '#262933';
@@ -636,13 +820,19 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         } else if (curWeather === 'galactic') {
           ctx.fillStyle = 'rgba(232, 121, 249, 0.65)';
           ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+        } else if (curWeather === 'eclipsed') {
+          ctx.fillStyle = p.size > 1 ? 'rgba(251, 113, 133, 0.8)' : 'rgba(251, 191, 36, 0.72)';
+          ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+        } else if (curWeather === 'night') {
+          ctx.fillStyle = 'rgba(165, 180, 252, 0.42)';
+          ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
         } else {
           ctx.fillStyle = 'rgba(254, 240, 138, 0.28)';
           ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
         }
       }
 
-      // 10. Special Mutation Cutscenes (Struck lightning, Voided cosmic portal, Starstruck shooting star)
+      // 10. Special Mutation Cutscenes (Struck lightning, Voided cosmic portal, Starstruck shooting star, Eclipsed beam)
       cutscenesRef.current = cutscenesRef.current.filter((cs) => {
         cs.progress += 1;
         const t = cs.progress / cs.durationFrames;
@@ -654,7 +844,6 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         const cy = target.py + 6;
 
         if (cs.mutation === 'struck') {
-          // Lightning bolt strikes from top sky straight onto the package
           const alpha = t < 0.35 ? 1 : Math.max(0, 1 - (t - 0.35) / 0.65);
           ctx.save();
           ctx.globalAlpha = alpha;
@@ -675,7 +864,6 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           ctx.lineWidth = 1;
           ctx.stroke();
 
-          // Impact spark burst
           for (let s = 0; s < 6; s++) {
             const ang = (s / 6) * Math.PI * 2 + t * 5;
             const dist = t * 18;
@@ -689,7 +877,6 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           }
           ctx.restore();
         } else if (cs.mutation === 'starstruck') {
-          // Shooting star streaks diagonally from top-right sky onto the package
           const impactT = 0.55;
           if (t < impactT) {
             const st = t / impactT;
@@ -698,7 +885,6 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
             const sx = startX + (cx - startX) * st;
             const sy = startY + (cy - startY) * st;
 
-            // Golden-cyan tail
             ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
             ctx.lineWidth = 3;
             ctx.beginPath();
@@ -728,27 +914,23 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
             ctx.restore();
           }
         } else if (cs.mutation === 'voided') {
-          // Cosmic singularity vortex expands over the package and collapses inward
           const pulse = Math.sin(t * Math.PI);
           const radius = Math.round(8 + pulse * 18);
           ctx.save();
           ctx.fillStyle = 'rgba(15, 5, 36, 0.42)';
           ctx.fillRect(0, 0, viewW, INTERNAL_H);
 
-          // Outer purple ring
           ctx.strokeStyle = '#c084fc';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(cx, cy, radius, 0, Math.PI * 2);
           ctx.stroke();
 
-          // Dark singularity core
           ctx.fillStyle = '#090214';
           ctx.beginPath();
           ctx.arc(cx, cy, Math.max(3, Math.round(radius * 0.55)), 0, Math.PI * 2);
           ctx.fill();
 
-          // Swirling cosmic shards pulled inward
           for (let k = 0; k < 10; k++) {
             const ang = (k / 10) * Math.PI * 2 + t * 8;
             const r = (1 - t) * 28 + 3;
@@ -761,12 +943,297 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
             );
           }
           ctx.restore();
+        } else if (cs.mutation === 'eclipsed') {
+          const alpha = t < 0.7 ? 1 : Math.max(0, (1 - t) / 0.3);
+          const beamW = Math.max(2, Math.round(Math.sin(t * Math.PI) * 14));
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = 'rgba(251, 113, 133, 0.35)';
+          ctx.fillRect(cx - beamW, 0, beamW * 2, cy);
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.78)';
+          ctx.fillRect(cx - Math.max(1, Math.floor(beamW / 2)), 0, Math.max(2, beamW), cy);
+
+          // Mini eclipse seal over the crate
+          const ringR = Math.round(6 + Math.sin(t * Math.PI) * 14);
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#070208';
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(2, Math.round(ringR * 0.55)), 0, Math.PI * 2);
+          ctx.fill();
+
+          for (let k = 0; k < 8; k++) {
+            const ang = (k / 8) * Math.PI * 2 + t * 6;
+            const dist = 6 + t * 22;
+            ctx.fillStyle = k % 2 === 0 ? '#fb7185' : '#fef08a';
+            ctx.fillRect(
+              Math.round(cx + Math.cos(ang) * dist),
+              Math.round(cy + Math.sin(ang) * dist),
+              2,
+              2
+            );
+          }
+          ctx.restore();
         }
 
         return cs.progress < cs.durationFrames;
       });
 
-      // 11. Floating pixel text banners
+      // 11. EPIC Weather Opening Cutscenes (Eclipsed Moon Totality & Void Rift)
+      if (weatherOpeningRef.current) {
+        const woc = weatherOpeningRef.current;
+        woc.progress += 1;
+        const t = Math.min(1, woc.progress / woc.durationFrames);
+        const centerX = Math.round(viewW / 2);
+
+        if (woc.weather === 'eclipsed') {
+          const sunX = centerX;
+          const sunY = 36;
+          const sunR = 17;
+
+          // Fade-out at end
+          const masterAlpha = t > 0.88 ? Math.max(0, (1 - t) / 0.12) : 1;
+          ctx.save();
+          ctx.globalAlpha = masterAlpha;
+
+          // Darkening sky veil that deepens sharply as moon approaches totality
+          const darkness =
+            t < 0.44
+              ? 0.2 + (t / 0.44) * 0.55
+              : t < 0.85
+              ? 0.72
+              : 0.72 * ((1 - t) / 0.15);
+          ctx.fillStyle = `rgba(10, 2, 12, ${darkness.toFixed(2)})`;
+          ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+
+          // Blazing Sun behind the moon
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+          ctx.beginPath();
+          ctx.arc(sunX, sunY, sunR + 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(sunX, sunY, sunR - 5, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Moon slides from right sky straight over the Sun (t: 0..0.44)
+          const alignT = Math.min(1, t / 0.44);
+          const easedAlign = 1 - Math.pow(1 - alignT, 2.2);
+          const moonStartX = viewW + 26;
+          const moonX = moonStartX + (sunX - moonStartX) * easedAlign;
+          const moonY = 20 + (sunY - 20) * easedAlign;
+
+          ctx.fillStyle = '#070209';
+          ctx.beginPath();
+          ctx.arc(moonX, moonY, sunR - 1, 0, Math.PI * 2);
+          ctx.fill();
+          // Faint lunar rim craters while approaching
+          if (alignT < 0.98) {
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(Math.round(moonX - 6), Math.round(moonY - 4), 4, 3);
+            ctx.fillRect(Math.round(moonX + 3), Math.round(moonY + 4), 3, 3);
+          }
+
+          // Totality Diamond-Ring Flash & Expanding Shockwaves (t >= 0.44)
+          if (t >= 0.44) {
+            const postT = (t - 0.44) / 0.56;
+
+            // Blinding initial flash
+            if (postT < 0.24) {
+              const flashAlpha = (1 - postT / 0.24) * 0.85;
+              ctx.fillStyle = `rgba(255, 248, 220, ${flashAlpha.toFixed(2)})`;
+              ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+            }
+
+            // Fiery crimson & gold corona around totality
+            const coronaPulse = Math.sin(postT * 20) * 2;
+            ctx.strokeStyle = '#fb7185';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(sunX, sunY, sunR + 4 + coronaPulse, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(sunX, sunY, sunR + 1, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Diamond ring flare
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(sunX + 11, sunY - 12, 4, 4);
+
+            // Expanding twin shockwave rings
+            const waveR1 = postT * (viewW * 0.72);
+            ctx.strokeStyle = `rgba(251, 113, 133, ${Math.max(0, 1 - postT * 1.15).toFixed(2)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(sunX, sunY, waveR1, 0, Math.PI * 2);
+            ctx.stroke();
+
+            if (postT > 0.08) {
+              const waveR2 = (postT - 0.08) * (viewW * 0.65);
+              ctx.strokeStyle = `rgba(251, 191, 36, ${Math.max(0, 1 - postT * 1.25).toFixed(2)})`;
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.arc(sunX, sunY, waveR2, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+
+            // Vertical crimson solar pillars
+            for (let b = -3; b <= 3; b++) {
+              const bx = sunX + b * 44;
+              const bw = Math.max(1, Math.round((1 - postT) * 5));
+              ctx.fillStyle = b % 2 === 0 ? 'rgba(251, 113, 133, 0.25)' : 'rgba(251, 191, 36, 0.2)';
+              ctx.fillRect(bx - Math.floor(bw / 2), 0, bw, INTERNAL_H);
+            }
+
+            // Swirling eclipse embers across screen
+            for (let e = 0; e < 22; e++) {
+              const ex = ((e * 37 + Math.round(postT * 140)) % viewW);
+              const ey = (INTERNAL_H - ((e * 19 + Math.round(postT * 180)) % INTERNAL_H));
+              ctx.fillStyle = e % 2 === 0 ? '#fb7185' : '#fde047';
+              ctx.fillRect(ex, ey, 2, 2);
+            }
+
+            // Pixel Title Banner
+            ctx.fillStyle = 'rgba(7, 2, 10, 0.82)';
+            ctx.fillRect(centerX - 88, 62, 176, 26);
+            ctx.strokeStyle = '#fb7185';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(centerX - 88, 62, 176, 26);
+
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 9px monospace';
+            ctx.fillStyle = '#fde047';
+            ctx.fillText('TOTAL SOLAR ECLIPSE', centerX, 74);
+            ctx.font = 'bold 7px monospace';
+            ctx.fillStyle = '#fda4af';
+            ctx.fillText('MILLION TIER · 6.2X MUTATION', centerX, 84);
+            ctx.textAlign = 'left';
+          } else {
+            // Approaching subtitle
+            ctx.fillStyle = 'rgba(7, 2, 10, 0.72)';
+            ctx.fillRect(centerX - 78, 65, 156, 16);
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 7px monospace';
+            ctx.fillStyle = '#fca5a5';
+            ctx.fillText('THE MOON APPROACHES...', centerX, 76);
+            ctx.textAlign = 'left';
+          }
+
+          ctx.restore();
+        } else if (woc.weather === 'galactic') {
+          // VOID OPENING CUTSCENE
+          const rx = centerX;
+          const ry = 40;
+          const masterAlpha = t > 0.86 ? Math.max(0, (1 - t) / 0.14) : 1;
+          ctx.save();
+          ctx.globalAlpha = masterAlpha;
+
+          ctx.fillStyle = `rgba(9, 2, 22, ${(0.55 * Math.sin(t * Math.PI)).toFixed(2)})`;
+          ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+
+          // Jagged void crack in space-time (0 -> 0.42)
+          if (t < 0.48) {
+            const tearH = Math.round((t / 0.48) * 44);
+            ctx.strokeStyle = '#e879f9';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(rx, ry - tearH);
+            ctx.lineTo(rx - 6, ry - Math.round(tearH * 0.4));
+            ctx.lineTo(rx + 7, ry + Math.round(tearH * 0.25));
+            ctx.lineTo(rx, ry + tearH);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+
+          // Expanding Void Singularity + Accretion Rings (0.3 -> 1.0)
+          if (t >= 0.28) {
+            const vt = (t - 0.28) / 0.72;
+            const coreR = Math.round(4 + Math.sin(Math.min(1, vt * 1.4) * Math.PI * 0.5) * 16);
+
+            // Shockwave ring
+            if (vt > 0.18) {
+              const swR = (vt - 0.18) * (viewW * 0.68);
+              ctx.strokeStyle = `rgba(192, 132, 252, ${Math.max(0, 1 - vt).toFixed(2)})`;
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.arc(rx, ry, swR, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+
+            // Outer purple-cyan ring
+            ctx.strokeStyle = '#c084fc';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(rx, ry, coreR + 5, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(rx, ry, coreR + 9, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Event horizon black core
+            ctx.fillStyle = '#05010c';
+            ctx.beginPath();
+            ctx.arc(rx, ry, coreR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Inward swirling cosmic shards
+            for (let s = 0; s < 14; s++) {
+              const ang = (s / 14) * Math.PI * 2 + vt * 10;
+              const dist = Math.max(4, (1 - (vt % 0.5) * 2) * 58);
+              ctx.fillStyle = s % 2 === 0 ? '#e879f9' : '#38bdf8';
+              ctx.fillRect(
+                Math.round(rx + Math.cos(ang) * dist),
+                Math.round(ry + Math.sin(ang) * dist),
+                2,
+                2
+              );
+            }
+
+            // Title Card
+            if (vt > 0.14) {
+              ctx.fillStyle = 'rgba(8, 2, 20, 0.84)';
+              ctx.fillRect(centerX - 84, 68, 168, 26);
+              ctx.strokeStyle = '#c084fc';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(centerX - 84, 68, 168, 26);
+
+              ctx.textAlign = 'center';
+              ctx.font = 'bold 9px monospace';
+              ctx.fillStyle = '#e879f9';
+              ctx.fillText('VOID RIFT OPENED', centerX, 80);
+              ctx.font = 'bold 7px monospace';
+              ctx.fillStyle = '#7dd3fc';
+              ctx.fillText('LEGENDARY · 6.0X VOIDED', centerX, 90);
+              ctx.textAlign = 'left';
+            }
+          }
+
+          ctx.restore();
+        }
+
+        if (woc.progress >= woc.durationFrames) {
+          weatherOpeningRef.current = null;
+        }
+      }
+
+      // 12. Floating pixel text banners
       bannersRef.current = bannersRef.current.filter((b) => {
         b.life += 1;
         b.y -= 0.25;
@@ -782,6 +1249,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         return b.life < b.maxLife;
       });
 
+      ctx.restore();
       animId = requestAnimationFrame(render);
     };
 

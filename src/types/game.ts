@@ -1,4 +1,15 @@
-export type WeatherType = 'rainy' | 'sunny' | 'snowy' | 'thunder' | 'galactic';
+export type WeatherType =
+  | 'rainy'
+  | 'sunny'
+  | 'snowy'
+  | 'night'
+  | 'thunder'
+  | 'galactic'
+  | 'eclipsed';
+
+export type WeatherRarityTier = 'Common' | 'Rare' | 'Legendary' | 'Million';
+
+export type HouseType = 'normal' | 'golden';
 
 export type MutationId =
   | 'soggy'
@@ -7,9 +18,11 @@ export type MutationId =
   | 'sundried'
   | 'cold'
   | 'snowed'
+  | 'dark'
   | 'struck'
   | 'voided'
-  | 'starstruck';
+  | 'starstruck'
+  | 'eclipsed';
 
 export type PackageType = 'default' | 'rare' | 'golden' | 'void';
 
@@ -88,6 +101,7 @@ export interface GlobalWeatherState {
   cycleId: number;
   updatedBy: string;
   isSynced: boolean;
+  isAdminOverride?: boolean;
 }
 
 export interface GlobalShopStock {
@@ -130,7 +144,12 @@ export interface MutationDefinition {
 export interface MutationCutsceneEvent {
   id: string;
   packageId: string;
-  mutation: 'struck' | 'voided' | 'starstruck';
+  mutation: 'struck' | 'voided' | 'starstruck' | 'eclipsed';
+}
+
+export interface WeatherOpeningCutsceneEvent {
+  id: string;
+  weather: 'galactic' | 'eclipsed';
 }
 
 export interface GameLogEntry {

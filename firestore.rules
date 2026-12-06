@@ -26,6 +26,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'codompic@gmail.com';
+    }
+
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -35,7 +39,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['currentWeather', 'startedAt', 'durationMs', 'cycleId', 'updatedBy'])
         && data.currentWeather is string
         && data.currentWeather.size() <= 16
-        && data.currentWeather in ['rainy', 'sunny', 'snowy', 'thunder', 'galactic']
+        && data.currentWeather in ['rainy', 'sunny', 'snowy', 'night', 'thunder', 'galactic', 'eclipsed']
         && data.startedAt is timestamp
         && data.durationMs is int
         && data.durationMs >= 60000
@@ -167,14 +171,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Global synchronized highway weather & 5-min shop stock singletons
+    // Global synchronized highway weather (admin override) & 5-min shop stock singletons
     match /globalState/{docId} {
       allow get: if isSignedIn() && isValidId(docId) && docId in ['weather', 'shop'];
       allow list: if false;
       allow create: if isVerifiedUser()
         && isValidId(docId)
         && (
-          (docId == 'weather' && isValidGlobalWeather(incoming()) && incoming().startedAt == request.time && incoming().cycleId == 1)
+          (docId == 'weather' && isAdmin() && isValidGlobalWeather(incoming()) && incoming().startedAt == request.time && incoming().cycleId == 1)
           ||
           (docId == 'shop' && isValidGlobalShop(incoming()) && incoming().startedAt == request.time && incoming().cycleId == 1)
         );
@@ -183,11 +187,11 @@ service cloud.firestore {
         && (
           (
             docId == 'weather'
+            && isAdmin()
             && isValidGlobalWeather(incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly(['currentWeather', 'startedAt', 'durationMs', 'cycleId', 'updatedBy'])
             && incoming().startedAt == request.time
             && incoming().cycleId == existing().cycleId + 1
-            && request.time.toMillis() >= existing().startedAt.toMillis() + existing().durationMs
           )
           ||
           (
@@ -196,7 +200,7 @@ service cloud.firestore {
             && (isShopPurchaseAction() || isShopRestockAction())
           )
         );
-      allow delete: if false;
+      allow delete: if isAdmin() && isValidId(docId) && docId == 'weather';
     }
 
     // Per-player persistent truck, skins & cargo state (strictly isolated to owner)

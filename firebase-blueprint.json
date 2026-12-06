@@ -7,7 +7,7 @@
       "properties": {
         "currentWeather": {
           "type": "string",
-          "enum": ["rainy", "sunny", "snowy", "thunder", "galactic"],
+          "enum": ["rainy", "sunny", "snowy", "night", "thunder", "galactic", "eclipsed"],
           "maxLength": 16,
           "description": "Current active weather condition on the highway"
         },
