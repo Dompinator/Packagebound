@@ -44,6 +44,7 @@ import {
   DUPLICATE_SKIN_REFUND,
   GOLDEN_HOUSE_CHANCE,
   MUTATIONS,
+  MUTATION_ROLL_INTERVAL_MS,
   PACKAGE_CATALOG,
   SHOP_RESTOCK_MS,
   SKINS,
@@ -206,8 +207,8 @@ export default function App() {
     id: string;
     label: string;
   } | null>(null);
-  const [lastCutsceneEvent, setLastCutsceneEvent] =
-    useState<MutationCutsceneEvent | null>(null);
+  const [lastCutsceneEvents, setLastCutsceneEvents] =
+    useState<MutationCutsceneEvent[]>([]);
   const [weatherOpeningCutscene, setWeatherOpeningCutscene] =
     useState<WeatherOpeningCutsceneEvent | null>(null);
   const [lastFallEvent, setLastFallEvent] = useState<{ id: string } | null>(null);
@@ -219,6 +220,8 @@ export default function App() {
   vehicleIdRef.current = vehicleId;
   const cargoRef = useRef(cargo);
   cargoRef.current = cargo;
+  const pkgNextRollAtRef = useRef<Map<string, number>>(new Map());
+  const [nextRollAtByPkg, setNextRollAtByPkg] = useState<Record<string, number>>({});
   const weatherOverrideRef = useRef<GlobalWeatherState | null>(null);
   const serverOffsetMsRef = useRef<number>(0);
   serverOffsetMsRef.current = serverOffsetMs;
@@ -720,6 +723,31 @@ export default function App() {
     return unsubscribe;
   }, [authReady, user, serverOffsetMs, restockGlobalShopIfNeeded, pushLog, triggerStarredStockAlerts]);
 
+  // Sync independent 1-minute mutation roll timers with current packages on board
+  useEffect(() => {
+    const now = Date.now();
+    const map = pkgNextRollAtRef.current;
+    const currentIds = new Set(cargo.map((p) => p.id));
+    let changed = false;
+
+    for (const existingId of Array.from(map.keys())) {
+      if (!currentIds.has(existingId)) {
+        map.delete(existingId);
+        changed = true;
+      }
+    }
+    for (const pkg of cargo) {
+      if (!map.has(pkg.id)) {
+        map.set(pkg.id, now + MUTATION_ROLL_INTERVAL_MS);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      setNextRollAtByPkg(Object.fromEntries(map.entries()));
+    }
+  }, [cargo]);
+
   // Game Heartbeat
   useEffect(() => {
     if (!authReady || !user || !saveLoaded) return;
@@ -742,7 +770,7 @@ export default function App() {
         restockGlobalShopIfNeeded(user.uid);
       }
 
-      // Continuous per-second mutation & bump checks (or offline/backgrounded catch-up without fall-off)
+      // Per-package independent 1-minute mutation timers & bump checks
       const elapsedMs = now - lastRollAtRef.current;
       if (elapsedMs >= 1000) {
         lastRollAtRef.current = now;
@@ -757,6 +785,12 @@ export default function App() {
               estimatedNow - elapsedMs,
               estimatedNow
             );
+            // Reset each package's next 1-minute roll deadline cleanly after catch-up
+            for (const pkg of activeCargo) {
+              pkgNextRollAtRef.current.set(pkg.id, now + MUTATION_ROLL_INTERVAL_MS);
+            }
+            setNextRollAtByPkg(Object.fromEntries(pkgNextRollAtRef.current.entries()));
+
             if (offlineResult.gainedCount > 0) {
               setCargo(offlineResult.updatedCargo);
               soundEngine.playMutation();
@@ -772,21 +806,37 @@ export default function App() {
           } else {
             const dtSeconds = Math.min(5, elapsedMs / 1000);
             let anyMutated = false;
+            let timersUpdated = false;
             const newlyMutatedLabels: string[] = [];
-            let triggeredCutscene: MutationCutsceneEvent | null = null;
+            const triggeredCutscenes: MutationCutsceneEvent[] = [];
 
             let updatedCargo = activeCargo.map((pkg) => {
-              const newMuts = rollWeatherMutationsForPackage(pkg, currentW, dtSeconds);
+              let nextRollAt = pkgNextRollAtRef.current.get(pkg.id);
+              if (nextRollAt === undefined) {
+                nextRollAt = now + MUTATION_ROLL_INTERVAL_MS;
+                pkgNextRollAtRef.current.set(pkg.id, nextRollAt);
+                timersUpdated = true;
+              }
+              if (now < nextRollAt) return pkg;
+
+              // Package reached its own 1-minute mark: advance timer & roll full 1-minute odds independently
+              while (now >= nextRollAt) {
+                nextRollAt += MUTATION_ROLL_INTERVAL_MS;
+              }
+              pkgNextRollAtRef.current.set(pkg.id, nextRollAt);
+              timersUpdated = true;
+
+              const newMuts = rollWeatherMutationsForPackage(pkg, currentW, 60);
               if (newMuts.length > 0) {
                 anyMutated = true;
                 newMuts.forEach((m) => {
                   newlyMutatedLabels.push(MUTATIONS[m].name);
                   if (m === 'struck' || m === 'voided' || m === 'starstruck' || m === 'eclipsed') {
-                    triggeredCutscene = {
+                    triggeredCutscenes.push({
                       id: `cs-${now}-${pkg.id}-${m}`,
                       packageId: pkg.id,
                       mutation: m,
-                    };
+                    });
                   }
                 });
                 return {
@@ -797,19 +847,27 @@ export default function App() {
               return pkg;
             });
 
-            if (triggeredCutscene) {
-              const cs = triggeredCutscene as MutationCutsceneEvent;
-              setLastCutsceneEvent(cs);
-              if (cs.mutation === 'struck') soundEngine.playThunderStrike();
-              else if (cs.mutation === 'voided') soundEngine.playVoidCutscene();
-              else if (cs.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
-              else if (cs.mutation === 'eclipsed') soundEngine.playEclipsedMutation();
+            if (timersUpdated) {
+              setNextRollAtByPkg(Object.fromEntries(pkgNextRollAtRef.current.entries()));
+            }
+
+            if (triggeredCutscenes.length > 0) {
+              setLastCutsceneEvents(triggeredCutscenes);
+              const lead = triggeredCutscenes[triggeredCutscenes.length - 1];
+              if (lead.mutation === 'struck') soundEngine.playThunderStrike();
+              else if (lead.mutation === 'voided') soundEngine.playVoidCutscene();
+              else if (lead.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
+              else if (lead.mutation === 'eclipsed') soundEngine.playEclipsedMutation();
             } else if (anyMutated) {
               soundEngine.playMutation();
             }
 
             if (anyMutated) {
-              const mutText = newlyMutatedLabels.join(', ');
+              const uniqueLabels = Array.from(new Set(newlyMutatedLabels));
+              const mutText =
+                newlyMutatedLabels.length > uniqueLabels.length
+                  ? `${uniqueLabels.join(', ')} (${newlyMutatedLabels.length}x)`
+                  : uniqueLabels.join(', ');
               setLastMutationEvent({
                 id: `mut-${now}`,
                 label: `${mutText.toUpperCase()}!`,
@@ -1307,7 +1365,7 @@ export default function App() {
             houseType="normal"
             lastDeliveredEvent={null}
             lastMutationEvent={null}
-            lastCutsceneEvent={null}
+            lastCutsceneEvents={[]}
             weatherOpeningCutscene={null}
             lastFallEvent={null}
             onToggleLock={() => {}}
@@ -1462,7 +1520,7 @@ export default function App() {
             houseType={houseType}
             lastDeliveredEvent={lastDeliveredEvent}
             lastMutationEvent={lastMutationEvent}
-            lastCutsceneEvent={lastCutsceneEvent}
+            lastCutsceneEvents={lastCutsceneEvents}
             weatherOpeningCutscene={weatherOpeningCutscene}
             lastFallEvent={lastFallEvent}
             onToggleLock={handleToggleLock}
@@ -1477,6 +1535,8 @@ export default function App() {
               cargo={cargo}
               capacity={currentVehicle.capacity}
               cash={cash}
+              nextRollAtByPkg={nextRollAtByPkg}
+              nowTick={nowTick}
               onToggleLock={handleToggleLock}
               onOpenStore={() => setPackageStoreOpen(true)}
               onRoadsideJob={handleRoadsideJob}

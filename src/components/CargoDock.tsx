@@ -15,6 +15,8 @@ interface CargoDockProps {
   cargo: CargoPackage[];
   capacity: number;
   cash: number;
+  nextRollAtByPkg?: Record<string, number>;
+  nowTick?: number;
   onToggleLock: (pkgId: string) => void;
   onOpenStore: () => void;
   onRoadsideJob: () => void;
@@ -24,6 +26,8 @@ export const CargoDock: React.FC<CargoDockProps> = ({
   cargo,
   capacity,
   cash,
+  nextRollAtByPkg,
+  nowTick = 0,
   onToggleLock,
   onOpenStore,
   onRoadsideJob,
@@ -65,6 +69,12 @@ export const CargoDock: React.FC<CargoDockProps> = ({
           const val = calculatePackageValue(pkg);
           const mult = calculatePackageMultiplier(pkg.mutations);
           const pkgDef = PACKAGE_CATALOG[pkg.type] || PACKAGE_CATALOG.default;
+          const rollAt = nextRollAtByPkg?.[pkg.id];
+          const secLeft =
+            rollAt && nowTick > 0
+              ? Math.max(1, Math.min(60, Math.ceil((rollAt - nowTick) / 1000)))
+              : null;
+
           return (
             <div
               key={pkg.id}
@@ -98,6 +108,7 @@ export const CargoDock: React.FC<CargoDockProps> = ({
                     {pkg.mutations.length > 0
                       ? `${pkg.mutations.map((m) => MUTATIONS[m].name).join(' · ')} (${mult.toFixed(2)}x)`
                       : `${formatMoney(pkg.basePrice)} · ${pkgDef.mutationChanceMult}x luck`}
+                    {secLeft !== null ? ` · ${secLeft}s` : ''}
                   </div>
                 </div>
               </div>

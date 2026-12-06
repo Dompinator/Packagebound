@@ -593,11 +593,14 @@ export function formatMoney(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
+export const MUTATION_ROLL_INTERVAL_MS = 60000;
+
 export function perSecondChanceFromProbability(
   perMinuteProbability: number,
   dtSeconds = 1
 ): number {
-  const clamped = Math.min(0.98, Math.max(0, perMinuteProbability));
+  const clamped = Math.min(1, Math.max(0, perMinuteProbability));
+  if (clamped >= 1) return 1;
   return 1 - Math.pow(1 - clamped, dtSeconds / 60);
 }
 
@@ -619,8 +622,11 @@ export function rollWeatherMutationsForPackage(
   for (const mutId of candidates) {
     if (pkg.mutations.includes(mutId)) continue;
     const def = MUTATIONS[mutId];
-    const effectivePerMinute = (1 / def.denominator) * pkgDef.mutationChanceMult;
-    const chance = perSecondChanceFromProbability(effectivePerMinute, dtSeconds);
+    const effectivePerMinute = Math.min(1, (1 / def.denominator) * pkgDef.mutationChanceMult);
+    const chance =
+      dtSeconds >= 59.5 && dtSeconds <= 60.5
+        ? effectivePerMinute
+        : perSecondChanceFromProbability(effectivePerMinute, dtSeconds);
     if (Math.random() < chance) {
       added.push(mutId);
     }
@@ -809,14 +815,26 @@ export function simulateOfflineCargoMutations(
 
   const segments = getGlobalWeatherSegments(fromMs, toMs);
   for (const seg of segments) {
-    const dtSec = seg.durationMs / 1000;
-    if (dtSec < 1) continue;
+    if (seg.durationMs < 1000) continue;
+    const fullMinutes = Math.floor(seg.durationMs / MUTATION_ROLL_INTERVAL_MS);
+    const remSec = (seg.durationMs % MUTATION_ROLL_INTERVAL_MS) / 1000;
+
     for (const pkg of workingCargo) {
-      const added = rollWeatherMutationsForPackage(pkg, seg.weather, dtSec);
-      if (added.length > 0) {
-        pkg.mutations.push(...added);
-        gainedCount += added.length;
-        added.forEach((m) => gainedLabelsSet.add(MUTATIONS[m].name));
+      for (let m = 0; m < fullMinutes; m++) {
+        const added = rollWeatherMutationsForPackage(pkg, seg.weather, 60);
+        if (added.length > 0) {
+          pkg.mutations.push(...added);
+          gainedCount += added.length;
+          added.forEach((mut) => gainedLabelsSet.add(MUTATIONS[mut].name));
+        }
+      }
+      if (remSec >= 1) {
+        const addedRem = rollWeatherMutationsForPackage(pkg, seg.weather, remSec);
+        if (addedRem.length > 0) {
+          pkg.mutations.push(...addedRem);
+          gainedCount += addedRem.length;
+          addedRem.forEach((mut) => gainedLabelsSet.add(MUTATIONS[mut].name));
+        }
       }
     }
   }

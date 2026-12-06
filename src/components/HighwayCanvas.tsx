@@ -40,7 +40,7 @@ interface HighwayCanvasProps {
     id: string;
     label: string;
   } | null;
-  lastCutsceneEvent: MutationCutsceneEvent | null;
+  lastCutsceneEvents: MutationCutsceneEvent[];
   weatherOpeningCutscene: WeatherOpeningCutsceneEvent | null;
   lastFallEvent: {
     id: string;
@@ -314,7 +314,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   houseType,
   lastDeliveredEvent,
   lastMutationEvent,
-  lastCutsceneEvent,
+  lastCutsceneEvents,
   weatherOpeningCutscene,
   lastFallEvent,
   onToggleLock,
@@ -448,23 +448,25 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   }, [lastMutationEvent]);
 
   useEffect(() => {
-    if (!lastCutsceneEvent) return;
-    const durationFrames =
-      lastCutsceneEvent.mutation === 'struck'
-        ? 48
-        : lastCutsceneEvent.mutation === 'starstruck'
-        ? 76
-        : lastCutsceneEvent.mutation === 'eclipsed'
-        ? 98
-        : 88;
-    cutscenesRef.current.push({
-      id: lastCutsceneEvent.id,
-      packageId: lastCutsceneEvent.packageId,
-      mutation: lastCutsceneEvent.mutation,
-      progress: 0,
-      durationFrames,
-    });
-  }, [lastCutsceneEvent]);
+    if (!lastCutsceneEvents || lastCutsceneEvents.length === 0) return;
+    for (const cs of lastCutsceneEvents) {
+      const durationFrames =
+        cs.mutation === 'struck'
+          ? 48
+          : cs.mutation === 'starstruck'
+          ? 76
+          : cs.mutation === 'eclipsed'
+          ? 98
+          : 88;
+      cutscenesRef.current.push({
+        id: cs.id,
+        packageId: cs.packageId,
+        mutation: cs.mutation,
+        progress: 0,
+        durationFrames,
+      });
+    }
+  }, [lastCutsceneEvents]);
 
   useEffect(() => {
     if (!weatherOpeningCutscene) return;
