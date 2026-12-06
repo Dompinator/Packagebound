@@ -526,23 +526,136 @@ export function getRandomWeatherDurationMs(): number {
   return Math.floor(60000 + Math.random() * 120000);
 }
 
-export function pickNextWeather(current?: WeatherType): WeatherType {
+const WEATHER_WEIGHTS: { type: WeatherType; weight: number }[] = [
+  { type: 'sunny', weight: 32 },
+  { type: 'rainy', weight: 32 },
+  { type: 'snowy', weight: 23.5 },
+  { type: 'thunder', weight: 10 },
+  { type: 'galactic', weight: 2.5 },
+];
+
+export function pickNextWeather(current?: WeatherType, randVal = Math.random()): WeatherType {
   // Weighted rarity: Sunny/Rainy/Snowy common, Thunder rare (~10%), Galactic REALLY RARE (~2.5%)
-  const weights: { type: WeatherType; weight: number }[] = [
-    { type: 'sunny', weight: 32 },
-    { type: 'rainy', weight: 32 },
-    { type: 'snowy', weight: 23.5 },
-    { type: 'thunder', weight: 10 },
-    { type: 'galactic', weight: 2.5 },
-  ];
-  const pool = current ? weights.filter((w) => w.type !== current) : weights;
+  const pool = current ? WEATHER_WEIGHTS.filter((w) => w.type !== current) : WEATHER_WEIGHTS;
   const total = pool.reduce((sum, item) => sum + item.weight, 0);
-  let r = Math.random() * total;
+  let r = randVal * total;
   for (const item of pool) {
     r -= item.weight;
     if (r <= 0) return item.type;
   }
   return 'sunny';
+}
+
+const HOUR_MS = 3600000;
+const MIN_WEATHER_MS = 60000;
+const MAX_WEATHER_MS = 180000;
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface GlobalWeatherBlock {
+  weather: WeatherType;
+  startedAtMs: number;
+  durationMs: number;
+}
+
+function buildHourWeatherSchedule(
+  hourIndex: number,
+  checkPrevBoundary = true
+): GlobalWeatherBlock[] {
+  let prevWeather: WeatherType | undefined;
+  if (checkPrevBoundary) {
+    const prevBlocks = buildHourWeatherSchedule(hourIndex - 1, false);
+    prevWeather = prevBlocks[prevBlocks.length - 1]?.weather;
+  }
+
+  const rng = mulberry32(Math.imul(hourIndex, 2654435761) ^ 0x9e3779b9);
+  const blocks: GlobalWeatherBlock[] = [];
+  let cursor = hourIndex * HOUR_MS;
+  let remaining = HOUR_MS;
+
+  while (remaining > 0) {
+    let dur: number;
+    if (remaining <= MAX_WEATHER_MS) {
+      dur = remaining;
+    } else if (remaining <= MAX_WEATHER_MS * 2) {
+      const minFirst = Math.max(MIN_WEATHER_MS, remaining - MAX_WEATHER_MS);
+      const maxFirst = Math.min(MAX_WEATHER_MS, remaining - MIN_WEATHER_MS);
+      dur = minFirst + Math.floor(rng() * (maxFirst - minFirst + 1));
+    } else {
+      dur = MIN_WEATHER_MS + Math.floor(rng() * (MAX_WEATHER_MS - MIN_WEATHER_MS + 1));
+    }
+
+    const weather = pickNextWeather(prevWeather, rng());
+    blocks.push({ weather, startedAtMs: cursor, durationMs: dur });
+    prevWeather = weather;
+    cursor += dur;
+    remaining -= dur;
+  }
+
+  return blocks;
+}
+
+export function getGlobalWeatherAt(serverNowMs: number): {
+  currentWeather: WeatherType;
+  startedAtMs: number;
+  durationMs: number;
+  cycleId: number;
+} {
+  const hourIndex = Math.floor(serverNowMs / HOUR_MS);
+  const blocks = buildHourWeatherSchedule(hourIndex);
+  for (const b of blocks) {
+    if (serverNowMs >= b.startedAtMs && serverNowMs < b.startedAtMs + b.durationMs) {
+      return {
+        currentWeather: b.weather,
+        startedAtMs: b.startedAtMs,
+        durationMs: b.durationMs,
+        cycleId: Math.floor(b.startedAtMs / 1000),
+      };
+    }
+  }
+  const fallback = blocks[blocks.length - 1];
+  return {
+    currentWeather: fallback.weather,
+    startedAtMs: fallback.startedAtMs,
+    durationMs: fallback.durationMs,
+    cycleId: Math.floor(fallback.startedAtMs / 1000),
+  };
+}
+
+export function getGlobalWeatherSegments(
+  fromMs: number,
+  toMs: number
+): { weather: WeatherType; durationMs: number }[] {
+  if (toMs <= fromMs) return [];
+  const startMs = Math.max(fromMs, toMs - MAX_OFFLINE_SIM_MS);
+  const startHour = Math.floor(startMs / HOUR_MS);
+  const endHour = Math.floor(toMs / HOUR_MS);
+  const segments: { weather: WeatherType; durationMs: number }[] = [];
+
+  for (let h = startHour; h <= endHour; h++) {
+    const blocks = buildHourWeatherSchedule(h);
+    for (const b of blocks) {
+      const overlapStart = Math.max(startMs, b.startedAtMs);
+      const overlapEnd = Math.min(toMs, b.startedAtMs + b.durationMs);
+      if (overlapEnd > overlapStart) {
+        segments.push({
+          weather: b.weather,
+          durationMs: overlapEnd - overlapStart,
+        });
+      }
+    }
+  }
+
+  return segments;
 }
 
 export function getRandomHouseDelayMs(vehicleId: VehicleId = 'rusty_pickup'): number {
@@ -566,22 +679,18 @@ export function formatOfflineDuration(ms: number): string {
 
 export function simulateOfflineCargoMutations(
   cargo: CargoPackage[],
-  offlineMs: number,
-  currentGlobalWeather?: {
-    currentWeather: WeatherType;
-    startedAtMs: number;
-  },
-  referenceNowMs = Date.now()
+  fromMs: number,
+  toMs: number
 ): {
   updatedCargo: CargoPackage[];
   gainedCount: number;
   gainedLabels: string[];
 } {
+  const offlineMs = Math.max(0, toMs - fromMs);
   if (cargo.length === 0 || offlineMs < 10000) {
     return { updatedCargo: cargo, gainedCount: 0, gainedLabels: [] };
   }
 
-  let remainingMs = Math.min(offlineMs, MAX_OFFLINE_SIM_MS);
   const workingCargo = cargo.map((pkg) => ({
     ...pkg,
     mutations: [...pkg.mutations],
@@ -590,44 +699,18 @@ export function simulateOfflineCargoMutations(
   const gainedLabelsSet = new Set<string>();
   let gainedCount = 0;
 
-  if (currentGlobalWeather && remainingMs > 0) {
-    const activeWeatherElapsed = Math.max(
-      0,
-      referenceNowMs - currentGlobalWeather.startedAtMs
-    );
-    const tailMs = Math.min(remainingMs, activeWeatherElapsed, 180000);
-    if (tailMs >= 1000) {
-      const dtSec = tailMs / 1000;
-      for (const pkg of workingCargo) {
-        const added = rollWeatherMutationsForPackage(
-          pkg,
-          currentGlobalWeather.currentWeather,
-          dtSec
-        );
-        if (added.length > 0) {
-          pkg.mutations.push(...added);
-          gainedCount += added.length;
-          added.forEach((m) => gainedLabelsSet.add(MUTATIONS[m].name));
-        }
-      }
-      remainingMs -= tailMs;
-    }
-  }
-
-  let simWeather = pickNextWeather(currentGlobalWeather?.currentWeather);
-  while (remainingMs > 0) {
-    const segMs = Math.min(remainingMs, getRandomWeatherDurationMs());
-    const dtSec = segMs / 1000;
+  const segments = getGlobalWeatherSegments(fromMs, toMs);
+  for (const seg of segments) {
+    const dtSec = seg.durationMs / 1000;
+    if (dtSec < 1) continue;
     for (const pkg of workingCargo) {
-      const added = rollWeatherMutationsForPackage(pkg, simWeather, dtSec);
+      const added = rollWeatherMutationsForPackage(pkg, seg.weather, dtSec);
       if (added.length > 0) {
         pkg.mutations.push(...added);
         gainedCount += added.length;
         added.forEach((m) => gainedLabelsSet.add(MUTATIONS[m].name));
       }
     }
-    remainingMs -= segMs;
-    simWeather = pickNextWeather(simWeather);
   }
 
   return {

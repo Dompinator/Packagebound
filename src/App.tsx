@@ -46,10 +46,9 @@ import {
   calculatePackageValue,
   formatMoney,
   formatOfflineDuration,
+  getGlobalWeatherAt,
   getRandomHouseDelayMs,
-  getRandomWeatherDurationMs,
   perSecondChanceFromMinute,
-  pickNextWeather,
   rollGlobalShopStock,
   rollWeatherMutationsForPackage,
   simulateOfflineCargoMutations,
@@ -78,7 +77,6 @@ import {
 import { soundEngine } from './utils/sound';
 
 const GLOBAL_STATE_COLLECTION = 'globalState';
-const WEATHER_DOC_ID = 'weather';
 const SHOP_DOC_ID = 'shop';
 
 function formatCountdown(ms: number): string {
@@ -97,13 +95,13 @@ export default function App() {
   const [saveLoaded, setSaveLoaded] = useState(false);
 
   // Global Weather & Global 5-Minute Shop State
-  const [globalWeather, setGlobalWeather] = useState<GlobalWeatherState>({
-    currentWeather: 'sunny',
-    startedAtMs: Date.now(),
-    durationMs: 120000,
-    cycleId: 1,
-    updatedBy: '',
-    isSynced: false,
+  const [globalWeather, setGlobalWeather] = useState<GlobalWeatherState>(() => {
+    const initial = getGlobalWeatherAt(Date.now());
+    return {
+      ...initial,
+      updatedBy: 'server-schedule',
+      isSynced: true,
+    };
   });
 
   const [globalShop, setGlobalShop] = useState<GlobalShopState>({
@@ -165,11 +163,7 @@ export default function App() {
   vehicleIdRef.current = vehicleId;
   const cargoRef = useRef(cargo);
   cargoRef.current = cargo;
-  const weatherRef = useRef<WeatherType>(globalWeather.currentWeather);
-  weatherRef.current = globalWeather.currentWeather;
-  const weatherStartedAtRef = useRef<number>(globalWeather.startedAtMs);
-  weatherStartedAtRef.current = globalWeather.startedAtMs;
-  const rotatingWeatherRef = useRef(false);
+  const lastActiveHeartbeatSaveRef = useRef<number>(Date.now());
   const restockingShopRef = useRef(false);
 
   const pushLog = useCallback((text: string, tone: GameLogEntry['tone'] = 'info') => {
@@ -266,31 +260,12 @@ export default function App() {
             setServerOffsetMs(nowServerMs - clientMid);
           }
 
-          // Offline mutation catch-up (packages can mutate while offline, and NEVER fall off while offline)
+          // Offline mutation catch-up along the real shared global weather timeline (never drops packages offline)
           const offlineMs = prevUpdatedAtMs ? Math.max(0, nowServerMs - prevUpdatedAtMs) : 0;
-          if (!cancelled && offlineMs >= 10000 && loadedCargo.length > 0) {
-            let activeWeatherInfo: { currentWeather: WeatherType; startedAtMs: number } | undefined;
-            try {
-              const weatherSnap = await getDoc(doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID));
-              if (weatherSnap.exists()) {
-                const wData = weatherSnap.data();
-                const wStarted =
-                  wData.startedAt instanceof Timestamp
-                    ? wData.startedAt.toMillis()
-                    : nowServerMs - 60000;
-                activeWeatherInfo = {
-                  currentWeather: (wData.currentWeather as WeatherType) || 'sunny',
-                  startedAtMs: wStarted,
-                };
-              }
-            } catch {
-              // Fallback to simulated weather cycles if global weather doc isn't initialized yet
-            }
-
+          if (!cancelled && prevUpdatedAtMs && offlineMs >= 10000 && loadedCargo.length > 0) {
             const offlineResult = simulateOfflineCargoMutations(
               loadedCargo,
-              offlineMs,
-              activeWeatherInfo,
+              prevUpdatedAtMs,
               nowServerMs
             );
 
@@ -388,59 +363,15 @@ export default function App() {
     totalEarned,
   ]);
 
-  // Atomically initialize or rotate global weather
-  const rotateGlobalWeatherIfNeeded = useCallback(
-    async (uid: string) => {
-      if (rotatingWeatherRef.current) return;
-      rotatingWeatherRef.current = true;
-      const weatherRefDoc = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
-      try {
-        await runTransaction(db, async (tx) => {
-          const snap = await tx.get(weatherRefDoc);
-          const estimatedNow = Date.now() + serverOffsetMs;
-
-          if (!snap.exists()) {
-            const nextW = pickNextWeather();
-            tx.set(weatherRefDoc, {
-              currentWeather: nextW,
-              startedAt: serverTimestamp(),
-              durationMs: getRandomWeatherDurationMs(),
-              cycleId: 1,
-              updatedBy: uid,
-            });
-            return;
-          }
-
-          const data = snap.data();
-          const startedAtTs = data.startedAt as Timestamp | undefined;
-          const startedMs = startedAtTs ? startedAtTs.toMillis() : 0;
-          const durationMs = Math.min(
-            180000,
-            Math.max(60000, typeof data.durationMs === 'number' ? data.durationMs : 120000)
-          );
-
-          if (startedMs > 0 && estimatedNow >= startedMs + durationMs) {
-            const nextW = pickNextWeather(data.currentWeather as WeatherType);
-            tx.update(weatherRefDoc, {
-              currentWeather: nextW,
-              startedAt: serverTimestamp(),
-              durationMs: getRandomWeatherDurationMs(),
-              cycleId: (typeof data.cycleId === 'number' ? data.cycleId : 1) + 1,
-              updatedBy: uid,
-            });
-          }
-        });
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
-          handleFirestoreError(error, OperationType.WRITE, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
-        }
-      } finally {
-        rotatingWeatherRef.current = false;
-      }
-    },
-    [serverOffsetMs]
-  );
+  // Sync global weather immediately when server clock offset calibrates
+  useEffect(() => {
+    const nextW = getGlobalWeatherAt(Date.now() + serverOffsetMs);
+    setGlobalWeather({
+      ...nextW,
+      updatedBy: 'server-schedule',
+      isSynced: true,
+    });
+  }, [serverOffsetMs]);
 
   // Atomically initialize or restock global 5-minute shop
   const restockGlobalShopIfNeeded = useCallback(
@@ -490,51 +421,6 @@ export default function App() {
     },
     [serverOffsetMs]
   );
-
-  // Global Weather live onSnapshot listener
-  useEffect(() => {
-    if (!authReady || !user) return;
-    const weatherDocRef = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
-    const unsubscribe = onSnapshot(
-      weatherDocRef,
-      (snap) => {
-        if (!snap.exists()) {
-          rotateGlobalWeatherIfNeeded(user.uid);
-          return;
-        }
-        const data = snap.data();
-        const startedTs = data.startedAt as Timestamp | null;
-        const startedAtMs = startedTs ? startedTs.toMillis() : Date.now() + serverOffsetMs;
-        const durationMs = Math.min(
-          180000,
-          Math.max(60000, typeof data.durationMs === 'number' ? data.durationMs : 120000)
-        );
-        const currentWeather = (data.currentWeather as WeatherType) || 'sunny';
-        const cycleId = typeof data.cycleId === 'number' ? data.cycleId : 1;
-
-        setGlobalWeather((prev) => {
-          if (prev.isSynced && prev.cycleId !== cycleId) {
-            pushLog(
-              `Global weather shifted to ${WEATHER_META[currentWeather].label}!`,
-              currentWeather === 'galactic' || currentWeather === 'thunder' ? 'good' : 'info'
-            );
-          }
-          return {
-            currentWeather,
-            startedAtMs,
-            durationMs,
-            cycleId,
-            updatedBy: String(data.updatedBy || ''),
-            isSynced: true,
-          };
-        });
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
-      }
-    );
-    return unsubscribe;
-  }, [authReady, user, serverOffsetMs, rotateGlobalWeatherIfNeeded, pushLog]);
 
   // Global 5-Minute Shop live onSnapshot listener
   useEffect(() => {
@@ -600,12 +486,24 @@ export default function App() {
       setNowTick(now);
 
       const estimatedNow = now + serverOffsetMs;
-      if (
-        globalWeather.isSynced &&
-        estimatedNow >= globalWeather.startedAtMs + globalWeather.durationMs + 250
-      ) {
-        rotateGlobalWeatherIfNeeded(user.uid);
-      }
+      const scheduledWeather = getGlobalWeatherAt(estimatedNow);
+      setGlobalWeather((prev) => {
+        if (prev.cycleId !== scheduledWeather.cycleId) {
+          pushLog(
+            `Global weather shifted to ${WEATHER_META[scheduledWeather.currentWeather].label}!`,
+            scheduledWeather.currentWeather === 'galactic' ||
+              scheduledWeather.currentWeather === 'thunder'
+              ? 'good'
+              : 'info'
+          );
+          return {
+            ...scheduledWeather,
+            updatedBy: 'server-schedule',
+            isSynced: true,
+          };
+        }
+        return prev;
+      });
 
       if (
         globalShop.isSynced &&
@@ -620,18 +518,14 @@ export default function App() {
         lastRollAtRef.current = now;
 
         const activeCargo = cargoRef.current;
-        const currentW = weatherRef.current;
+        const currentW = scheduledWeather.currentWeather;
 
         if (activeCargo.length > 0) {
           if (elapsedMs >= 15000) {
-            // Tab was backgrounded or device slept: grant mutations across elapsed time, never drop cargo
+            // Tab was backgrounded or device slept: grant mutations along real global weather, never drop cargo
             const offlineResult = simulateOfflineCargoMutations(
               activeCargo,
-              elapsedMs,
-              {
-                currentWeather: currentW,
-                startedAtMs: weatherStartedAtRef.current,
-              },
+              estimatedNow - elapsedMs,
               estimatedNow
             );
             if (offlineResult.gainedCount > 0) {
@@ -719,6 +613,24 @@ export default function App() {
         }
       }
 
+      // Periodically touch updatedAt while actively playing with cargo so closing tab measures exact offline gap
+      if (cargoRef.current.length > 0 && now - lastActiveHeartbeatSaveRef.current >= 60000) {
+        lastActiveHeartbeatSaveRef.current = now;
+        const cap = VEHICLES[vehicleIdRef.current]?.capacity || 3;
+        setDoc(doc(db, 'players', user.uid), {
+          ownerId: user.uid,
+          cash: Math.round(cashRef.current * 100) / 100,
+          vehicleId: vehicleIdRef.current,
+          ownedVehicles,
+          equippedSkin,
+          unlockedSkins,
+          packagesDelivered,
+          totalEarned: Math.round(totalEarned * 100) / 100,
+          cargo: cargoRef.current.slice(0, cap),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       // Random House arrival
       if (now >= nextHouseAtRef.current) {
         nextHouseAtRef.current = now + getRandomHouseDelayMs(vehicleIdRef.current);
@@ -734,13 +646,14 @@ export default function App() {
     user,
     saveLoaded,
     serverOffsetMs,
-    globalWeather.isSynced,
-    globalWeather.startedAtMs,
-    globalWeather.durationMs,
     globalShop.isSynced,
     globalShop.startedAtMs,
     globalShop.durationMs,
-    rotateGlobalWeatherIfNeeded,
+    ownedVehicles,
+    equippedSkin,
+    unlockedSkins,
+    packagesDelivered,
+    totalEarned,
     restockGlobalShopIfNeeded,
     pushLog,
   ]);
