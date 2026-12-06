@@ -35,6 +35,11 @@ export function drawPixelPackage(
     shade = '#1e0536';
     highlight = '#a855f7';
     tape = '#e879f9';
+  } else if (pkg.type === 'eclipsed') {
+    fill = '#09090b';
+    shade = '#431407';
+    highlight = '#fb923c';
+    tape = '#f97316';
   }
 
   // Surface mutation shifts (applied on cardboard default & rare packages)
@@ -68,7 +73,10 @@ export function drawPixelPackage(
   }
 
   // Outer aura / outline
-  if (pkg.type === 'rare' && (hovered || muts.has('voided') || muts.has('eclipsed') || pkg.locked)) {
+  if (pkg.type === 'eclipsed') {
+    ctx.fillStyle = (tick >> 3) % 2 === 0 ? 'rgba(249, 115, 22, 0.42)' : 'rgba(251, 146, 60, 0.28)';
+    ctx.fillRect(px - 2, py - 2, w + 4, h + 4);
+  } else if (pkg.type === 'rare' && (hovered || muts.has('voided') || muts.has('eclipsed') || pkg.locked)) {
     ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
     ctx.fillRect(px - 2, py - 2, w + 4, h + 4);
   }
@@ -85,6 +93,9 @@ export function drawPixelPackage(
   } else if (pkg.locked) {
     ctx.fillStyle = '#f59e0b';
     ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
+  } else if (pkg.type === 'eclipsed') {
+    ctx.fillStyle = (tick >> 3) % 2 === 0 ? '#f97316' : '#ea580c';
+    ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
   } else if (pkg.type === 'rare') {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(px - 1, py - 1, w + 2, h + 2);
@@ -96,21 +107,55 @@ export function drawPixelPackage(
   }
 
   // Box body
-  ctx.fillStyle = fill;
-  ctx.fillRect(px, py, w, h);
+  if (pkg.type === 'eclipsed') {
+    // Crisp black-to-orange diagonal pixel gradient
+    for (let dy = 0; dy < h; dy++) {
+      for (let dx = 0; dx < w; dx++) {
+        const diag = dx + dy;
+        let col = '#09090b';
+        if (diag >= 22) col = '#fb923c';
+        else if (diag >= 18) col = '#f97316';
+        else if (diag >= 14) col = '#ea580c';
+        else if (diag >= 10) col = '#9a3412';
+        else if (diag >= 6) col = '#431407';
+        else if (diag >= 3) col = '#18100c';
+        ctx.fillStyle = col;
+        ctx.fillRect(px + dx, py + dy, 1, 1);
+      }
+    }
+    // Top subtle orange rim & bottom-right shadow edge
+    ctx.fillStyle = 'rgba(251, 146, 60, 0.5)';
+    ctx.fillRect(px, py, w, 1);
+    ctx.fillStyle = 'rgba(9, 9, 11, 0.45)';
+    ctx.fillRect(px, py + h - 2, w, 2);
+  } else {
+    ctx.fillStyle = fill;
+    ctx.fillRect(px, py, w, h);
 
-  ctx.fillStyle = highlight;
-  ctx.fillRect(px, py, w, 2);
-  ctx.fillStyle = shade;
-  ctx.fillRect(px, py + h - 3, w, 3);
-  ctx.fillRect(px + w - 3, py, 3, h);
+    ctx.fillStyle = highlight;
+    ctx.fillRect(px, py, w, 2);
+    ctx.fillStyle = shade;
+    ctx.fillRect(px, py + h - 3, w, 3);
+    ctx.fillRect(px + w - 3, py, 3, h);
+  }
 
   // Tape & label
-  ctx.fillStyle = tape;
-  ctx.fillRect(px + 6, py, 4, 4);
-  ctx.fillRect(px + 2, py + 5, 5, 3);
-  ctx.fillStyle = pkg.type === 'void' ? '#38bdf8' : '#475569';
-  ctx.fillRect(px + 3, py + 6, 3, 1);
+  if (pkg.type === 'eclipsed') {
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(px + 6, py, 4, 4);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(px + 7, py + 1, 2, 2);
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(px + 2, py + 5, 5, 3);
+    ctx.fillStyle = '#fb923c';
+    ctx.fillRect(px + 3, py + 6, 3, 1);
+  } else {
+    ctx.fillStyle = tape;
+    ctx.fillRect(px + 6, py, 4, 4);
+    ctx.fillRect(px + 2, py + 5, 5, 3);
+    ctx.fillStyle = pkg.type === 'void' ? '#38bdf8' : '#475569';
+    ctx.fillRect(px + 3, py + 6, 3, 1);
+  }
 
   // Tier sparkle accents
   if (pkg.type === 'golden') {
@@ -120,6 +165,10 @@ export function drawPixelPackage(
   } else if (pkg.type === 'void') {
     ctx.fillStyle = (tick >> 2) % 2 === 0 ? '#f0abfc' : '#38bdf8';
     ctx.fillRect(px + 9, py + 6, 2, 2);
+  } else if (pkg.type === 'eclipsed') {
+    const eg = (tick >> 2) % 4;
+    ctx.fillStyle = eg % 2 === 0 ? '#fed7aa' : '#ffffff';
+    ctx.fillRect(px + 10 + (eg % 2) * 3, py + 8 + Math.floor(eg / 2) * 2, 2, 2);
   }
 
   if (muts.has('dried')) {

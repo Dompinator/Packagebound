@@ -18,7 +18,7 @@
         },
         "durationMs": {
           "type": "number",
-          "description": "Duration of the weather event in milliseconds (60000 to 180000)"
+          "description": "Duration of the weather event in milliseconds (0 for indefinite until cleared, or 30000 to 1800000)"
         },
         "cycleId": {
           "type": "number",

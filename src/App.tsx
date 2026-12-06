@@ -220,6 +220,10 @@ export default function App() {
   const cargoRef = useRef(cargo);
   cargoRef.current = cargo;
   const weatherOverrideRef = useRef<GlobalWeatherState | null>(null);
+  const serverOffsetMsRef = useRef<number>(0);
+  serverOffsetMsRef.current = serverOffsetMs;
+  const saveLoadedRef = useRef<boolean>(false);
+  saveLoadedRef.current = saveLoaded;
   const lastWeatherKeyRef = useRef<string | null>(null);
   const lastActiveHeartbeatSaveRef = useRef<number>(Date.now());
   const restockingShopRef = useRef(false);
@@ -498,7 +502,9 @@ export default function App() {
       if (prevKey !== null && allowCutscene) {
         const meta = WEATHER_META[next.currentWeather];
         pushLog(
-          `Global weather shifted to ${meta.label} (${meta.tier})!`,
+          next.currentWeather === 'eclipsed'
+            ? `Global weather shifted to ${meta.label} (${meta.tier})! Eclipsed Package ($1,200 · 16x) unlocked in Shop!`
+            : `Global weather shifted to ${meta.label} (${meta.tier})!`,
           next.currentWeather === 'eclipsed' ||
             next.currentWeather === 'galactic' ||
             next.currentWeather === 'thunder'
@@ -524,11 +530,11 @@ export default function App() {
     [pushLog]
   );
 
-  // Resolve current global weather (Admin Override takes precedence until its durationMs expires)
+  // Resolve current global weather (Admin Override takes precedence: durationMs === 0 means until cleared, > 0 until elapsed)
   const computeEffectiveWeather = useCallback(
     (estimatedNow: number): GlobalWeatherState => {
       const ov = weatherOverrideRef.current;
-      if (ov && estimatedNow < ov.startedAtMs + ov.durationMs) {
+      if (ov && (ov.durationMs === 0 || estimatedNow < ov.startedAtMs + ov.durationMs)) {
         return ov;
       }
       const scheduled = getGlobalWeatherAt(estimatedNow);
@@ -555,10 +561,13 @@ export default function App() {
     const unsub = onSnapshot(
       weatherDocRef,
       (snap) => {
-        const estimatedNow = Date.now() + serverOffsetMs;
+        const estimatedNow = Date.now() + serverOffsetMsRef.current;
         if (!snap.exists()) {
           weatherOverrideRef.current = null;
-          applyEffectiveWeather(computeEffectiveWeather(estimatedNow), saveLoaded);
+          applyEffectiveWeather(
+            computeEffectiveWeather(estimatedNow),
+            saveLoadedRef.current
+          );
           return;
         }
         const data = snap.data();
@@ -588,7 +597,7 @@ export default function App() {
       }
     );
     return unsub;
-  }, [authReady, user, serverOffsetMs, saveLoaded, computeEffectiveWeather, applyEffectiveWeather]);
+  }, [authReady, user, computeEffectiveWeather, applyEffectiveWeather]);
 
   // Atomically initialize or restock global 5-minute shop
   const restockGlobalShopIfNeeded = useCallback(
@@ -991,18 +1000,27 @@ export default function App() {
     const cap = VEHICLES[vehicleId]?.capacity || 3;
     if (cash < item.price || cargo.length >= cap) return;
 
-    if (type === 'default') {
+    if (type === 'default' || type === 'eclipsed') {
+      if (type === 'eclipsed' && globalWeather.currentWeather !== 'eclipsed') {
+        pushLog('Eclipsed Package is only available during Eclipsed Weather!', 'warn');
+        return;
+      }
       const newPkg: CargoPackage = {
         id: `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        type: 'default',
+        type,
         basePrice: item.price,
         locked: false,
         mutations: [],
       };
       setCash((c) => Math.round((c - item.price) * 100) / 100);
       setCargo((prev) => [...prev, newPkg]);
-      soundEngine.playBuy();
-      pushLog(`Bought ${item.name} (${formatMoney(item.price)}).`, 'info');
+      if (type === 'eclipsed') {
+        soundEngine.playEclipsedMutation();
+        pushLog(`Bought ${item.name} (${formatMoney(item.price)}) — 16x mutation power!`, 'good');
+      } else {
+        soundEngine.playBuy();
+        pushLog(`Bought ${item.name} (${formatMoney(item.price)}).`, 'info');
+      }
       return;
     }
 
@@ -1232,7 +1250,7 @@ export default function App() {
     try {
       await deleteDoc(doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID));
       setAdminPanelOpen(false);
-      pushLog('Admin override cleared — returned to automatic global weather schedule.', 'info');
+      pushLog('Admin override cleared — back to normal weather rates.', 'info');
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
     } finally {
@@ -1243,6 +1261,12 @@ export default function App() {
   const hasStarredInStock = starredPackages.some((t) =>
     t === 'rare' || t === 'golden' || t === 'void' ? globalShop.stock[t] > 0 : false
   );
+
+  const remainingOverrideMs = useMemo(() => {
+    if (!globalWeather.isAdminOverride || globalWeather.durationMs === 0) return null;
+    const refNow = nowTick + serverOffsetMs;
+    return Math.max(0, globalWeather.startedAtMs + globalWeather.durationMs - refNow);
+  }, [nowTick, serverOffsetMs, globalWeather]);
 
   const weatherMeta = WEATHER_META[globalWeather.currentWeather];
   const weatherTier = WEATHER_TIERS[weatherMeta.tier];
@@ -1474,9 +1498,16 @@ export default function App() {
                     ({weatherTier.label})
                   </span>
                 </div>
-                <span className="font-mono-num text-[11px] text-slate-400">
-                  Shop: {formatCountdown(restockRemainingMs)}
-                </span>
+                <div className="flex items-center gap-2 font-mono-num text-[11px] text-slate-400">
+                  {globalWeather.isAdminOverride && (
+                    <span className="text-rose-300 font-semibold">
+                      {remainingOverrideMs !== null
+                        ? `Event ${formatCountdown(remainingOverrideMs)}`
+                        : 'Event Active'}
+                    </span>
+                  )}
+                  <span>Shop: {formatCountdown(restockRemainingMs)}</span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-num text-slate-300 mb-2">
@@ -1571,6 +1602,7 @@ export default function App() {
         cash={cash}
         cargoCount={cargo.length}
         cargoCapacity={currentVehicle.capacity}
+        currentWeather={globalWeather.currentWeather}
         shopState={globalShop}
         restockRemainingMs={restockRemainingMs}
         buyingType={buyingType}
@@ -1602,6 +1634,7 @@ export default function App() {
         <AdminPanelModal
           open={adminPanelOpen}
           currentWeather={globalWeather}
+          remainingOverrideMs={remainingOverrideMs}
           busy={adminBusy}
           onClose={() => setAdminPanelOpen(false)}
           onSetWeather={handleAdminSetWeather}

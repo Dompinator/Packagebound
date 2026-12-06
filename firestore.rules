@@ -42,8 +42,7 @@ service cloud.firestore {
         && data.currentWeather in ['rainy', 'sunny', 'snowy', 'night', 'thunder', 'galactic', 'eclipsed']
         && data.startedAt is timestamp
         && data.durationMs is int
-        && data.durationMs >= 60000
-        && data.durationMs <= 180000
+        && (data.durationMs == 0 || (data.durationMs >= 30000 && data.durationMs <= 1800000))
         && data.cycleId is int
         && data.cycleId >= 1
         && isValidId(data.updatedBy)
@@ -119,7 +118,7 @@ service cloud.firestore {
         && pkg.keys().hasAll(['id', 'type', 'basePrice', 'locked', 'mutations'])
         && pkg.keys().hasOnly(['id', 'type', 'basePrice', 'locked', 'mutations'])
         && pkg.id is string && pkg.id.size() >= 1 && pkg.id.size() <= 64
-        && pkg.type is string && pkg.type.size() <= 32 && pkg.type in ['default', 'rare', 'golden', 'void']
+        && pkg.type is string && pkg.type.size() <= 32 && pkg.type in ['default', 'rare', 'golden', 'void', 'eclipsed']
         && pkg.basePrice is number && pkg.basePrice >= 1 && pkg.basePrice <= 10000
         && pkg.locked is bool
         && pkg.mutations is list && pkg.mutations.size() <= 12

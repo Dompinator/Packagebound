@@ -23,7 +23,13 @@ export const COMMON_CHEST_PRICE = 25;
 export const DUPLICATE_SKIN_REFUND = 10;
 export const SHOP_RESTOCK_MS = 300000; // 5 minutes global restock
 
-export const PACKAGE_ORDER: PackageType[] = ['default', 'rare', 'golden', 'void'];
+export const PACKAGE_ORDER: PackageType[] = [
+  'default',
+  'rare',
+  'golden',
+  'void',
+  'eclipsed',
+];
 
 export const PACKAGE_CATALOG: Record<PackageType, PackageCatalogItem> = {
   default: {
@@ -51,7 +57,7 @@ export const PACKAGE_CATALOG: Record<PackageType, PackageCatalogItem> = {
     name: 'Golden Package',
     price: 250,
     mutationChanceMult: 2,
-    stockOddsLabel: '1/10 restock chance',
+    stockOddsLabel: '1/6 restock chance',
     alwaysInStock: false,
     accentColor: '#f59e0b',
     description: 'Bullion-grade crate with 2x mutation chance every second.',
@@ -61,10 +67,20 @@ export const PACKAGE_CATALOG: Record<PackageType, PackageCatalogItem> = {
     name: 'Void Package',
     price: 900,
     mutationChanceMult: 9,
-    stockOddsLabel: '1/80 restock chance',
+    stockOddsLabel: '1/10 restock chance',
     alwaysInStock: false,
     accentColor: '#a855f7',
     description: 'Cosmic anomaly parcel with a massive 9x mutation chance.',
+  },
+  eclipsed: {
+    id: 'eclipsed',
+    name: 'Eclipsed Package',
+    price: 1200,
+    mutationChanceMult: 16,
+    stockOddsLabel: 'Eclipsed Weather Exclusive',
+    alwaysInStock: true,
+    accentColor: '#f97316',
+    description: 'Black-and-orange totality crate only sold during Eclipsed Weather — insane 16x mutation rate.',
   },
 };
 
@@ -85,8 +101,8 @@ function rollSequentialStock(chance: number, max = MAX_PACKAGE_STOCK): number {
 export function rollGlobalShopStock(): GlobalShopStock {
   return {
     rare: rollSequentialStock(1 / 2),
-    golden: rollSequentialStock(1 / 10),
-    void: rollSequentialStock(1 / 80),
+    golden: rollSequentialStock(1 / 6),
+    void: rollSequentialStock(1 / 10),
   };
 }
 

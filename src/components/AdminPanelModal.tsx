@@ -22,6 +22,7 @@ import { GlobalWeatherState, WeatherType } from '../types/game';
 interface AdminPanelModalProps {
   open: boolean;
   currentWeather: GlobalWeatherState;
+  remainingOverrideMs: number | null;
   busy: boolean;
   onClose: () => void;
   onSetWeather: (weather: WeatherType, durationMs: number) => void;
@@ -29,14 +30,27 @@ interface AdminPanelModalProps {
 }
 
 const DURATIONS = [
+  { label: '30 sec', ms: 30000 },
   { label: '1 min', ms: 60000 },
   { label: '2 min', ms: 120000 },
   { label: '3 min', ms: 180000 },
+  { label: '5 min', ms: 300000 },
+  { label: '10 min', ms: 600000 },
+  { label: '30 min', ms: 1800000 },
+  { label: 'Until Off', ms: 0 },
 ];
+
+function formatDurationLeft(ms: number): string {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
 
 export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   open,
   currentWeather,
+  remainingOverrideMs,
   busy,
   onClose,
   onSetWeather,
@@ -48,6 +62,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const activeMeta = WEATHER_META[currentWeather.currentWeather];
   const activeTier = WEATHER_TIERS[activeMeta.tier];
+  const overrideStatusText = currentWeather.isAdminOverride
+    ? currentWeather.durationMs === 0
+      ? 'Global Admin Override (Until You Switch Back)'
+      : `Global Override (${remainingOverrideMs !== null ? `${formatDurationLeft(remainingOverrideMs)} left` : 'Active'})`
+    : 'Normal Weather Rates (Auto Schedule)';
 
   return (
     <div
@@ -66,13 +85,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 Admin Panel
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Current Global Weather:{' '}
+                Global Weather:{' '}
                 <span className="font-semibold text-white">{activeMeta.label}</span>
                 {' · '}
                 <span style={{ color: activeTier.colorHex }} className="font-semibold">
                   {activeTier.label}
                 </span>
-                {currentWeather.isAdminOverride ? ' · Admin Override Active' : ' · Auto Schedule'}
+                {' · '}
+                <span className={currentWeather.isAdminOverride ? 'text-rose-300 font-medium' : 'text-emerald-300'}>
+                  {overrideStatusText}
+                </span>
               </p>
             </div>
           </div>
@@ -90,39 +112,41 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
         {/* Body */}
         <div className="p-5 bg-[#1B1F29] overflow-y-auto space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#141720] border border-[#2D3342]">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-300 font-semibold">Override Duration:</span>
-              <div className="flex items-center gap-1.5">
-                {DURATIONS.map((d) => (
-                  <button
-                    key={d.ms}
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setDurationMs(d.ms)}
-                    className={`px-2.5 py-1 text-xs font-mono-num border transition-colors cursor-pointer ${
-                      durationMs === d.ms
-                        ? 'bg-rose-500/25 border-rose-400 text-rose-200 font-bold'
-                        : 'bg-[#111318] border-[#2D3342] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
+          <div className="flex flex-col gap-3 p-3 bg-[#141720] border border-[#2D3342]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-300 font-semibold">
+                Global Weather Period:
+              </span>
+              {currentWeather.isAdminOverride && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onClearOverride}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/70 text-xs font-semibold text-emerald-200 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Back to Normal Weather Rates
+                </button>
+              )}
             </div>
 
-            {currentWeather.isAdminOverride && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onClearOverride}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#222735] hover:bg-[#2E3548] border border-[#363E52] text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Resume Auto Schedule
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {DURATIONS.map((d) => (
+                <button
+                  key={d.ms}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDurationMs(d.ms)}
+                  className={`px-2.5 py-1 text-xs font-mono-num border transition-colors cursor-pointer ${
+                    durationMs === d.ms
+                      ? 'bg-rose-500/25 border-rose-400 text-rose-200 font-bold'
+                      : 'bg-[#111318] border-[#2D3342] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

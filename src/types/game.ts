@@ -24,7 +24,7 @@ export type MutationId =
   | 'starstruck'
   | 'eclipsed';
 
-export type PackageType = 'default' | 'rare' | 'golden' | 'void';
+export type PackageType = 'default' | 'rare' | 'golden' | 'void' | 'eclipsed';
 
 export type VehicleId = 'rusty_pickup' | 'better_pickup' | 'semi_truck';
 
