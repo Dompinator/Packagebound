@@ -102,26 +102,41 @@ class RetroSoundEngine {
   }
 
   playVoidOpening() {
-    this.playTone(73.42, 0.55, 'sawtooth', 0.09, 0);
-    this.playTone(110, 0.45, 'triangle', 0.08, 0.18);
-    this.playTone(220, 0.35, 'sawtooth', 0.07, 0.42);
-    this.playTone(440, 0.3, 'triangle', 0.07, 0.65);
-    this.playTone(659.25, 0.45, 'sine', 0.08, 0.9);
-    this.playTone(880, 0.6, 'sine', 0.08, 1.15);
+    this.playTone(65.41, 0.8, 'sawtooth', 0.08, 0);
+    this.playTone(98.0, 0.7, 'triangle', 0.08, 0.35);
+    this.playTone(146.83, 0.6, 'sawtooth', 0.07, 0.75);
+    // Space-time tear crack
+    this.playTone(620, 0.08, 'sawtooth', 0.09, 1.35);
+    this.playTone(82.41, 0.9, 'sawtooth', 0.1, 1.42);
+    this.playTone(220, 0.55, 'triangle', 0.08, 1.55);
+    this.playTone(440, 0.6, 'triangle', 0.07, 1.95);
+    this.playTone(659.25, 0.7, 'sine', 0.08, 2.35);
+    this.playTone(880, 0.85, 'sine', 0.07, 2.75);
   }
 
   playEclipseOpening() {
-    // Rising moon rumble -> totality boom -> blazing solar chord
-    this.playTone(65.41, 0.85, 'sawtooth', 0.09, 0);
-    this.playTone(98.0, 0.65, 'triangle', 0.08, 0.45);
-    this.playTone(146.83, 0.5, 'sawtooth', 0.08, 0.9);
-    this.playTone(220.0, 0.45, 'triangle', 0.08, 1.35);
-    // Totality hit!
-    this.playTone(82.41, 0.75, 'sawtooth', 0.1, 1.75);
-    this.playTone(329.63, 0.5, 'square', 0.07, 1.78);
-    this.playTone(493.88, 0.55, 'triangle', 0.08, 1.9);
-    this.playTone(659.25, 0.65, 'sine', 0.09, 2.05);
-    this.playTone(987.77, 0.85, 'sine', 0.08, 2.25);
+    // 0s - 7s: Ominous deep rumble & rising lunar tension beats
+    this.playTone(55.0, 2.2, 'sawtooth', 0.07, 0.0);
+    this.playTone(61.74, 2.2, 'triangle', 0.07, 1.8);
+    this.playTone(73.42, 2.0, 'sawtooth', 0.08, 3.6);
+    this.playTone(87.31, 1.6, 'sawtooth', 0.085, 5.2);
+    this.playTone(110.0, 1.2, 'triangle', 0.085, 6.2);
+    // Heartbeat thumps leading up to totality
+    this.playTone(58.0, 0.25, 'sine', 0.11, 4.5);
+    this.playTone(64.0, 0.25, 'sine', 0.11, 5.4);
+    this.playTone(72.0, 0.25, 'sine', 0.12, 6.1);
+    this.playTone(82.0, 0.25, 'sine', 0.12, 6.7);
+    // 7.1s: TOTALITY IMPACT & DIAMOND RING!
+    this.playTone(65.41, 1.8, 'sawtooth', 0.11, 7.1);
+    this.playTone(130.81, 1.6, 'sawtooth', 0.09, 7.12);
+    this.playTone(329.63, 1.2, 'square', 0.07, 7.15);
+    this.playTone(493.88, 1.4, 'triangle', 0.08, 7.35);
+    this.playTone(659.25, 1.8, 'sine', 0.09, 7.6);
+    this.playTone(987.77, 2.2, 'sine', 0.08, 8.0);
+    // 9s - 13.5s: Sustained celestial crimson-gold shimmer
+    this.playTone(246.94, 2.4, 'triangle', 0.06, 9.2);
+    this.playTone(392.0, 2.2, 'sine', 0.06, 10.0);
+    this.playTone(783.99, 2.2, 'sine', 0.055, 11.0);
   }
 
   playDelivery() {

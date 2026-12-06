@@ -88,8 +88,8 @@ interface ActiveCutscene {
 interface ActiveWeatherOpening {
   id: string;
   weather: 'galactic' | 'eclipsed';
-  progress: number;
-  durationFrames: number;
+  startedAtMs: number;
+  durationMs: number;
 }
 
 interface PackageHitbox {
@@ -119,6 +119,104 @@ function getTruckX(vehicleId: VehicleId, canvasW: number): number {
   if (vehicleId === 'semi_truck') return cx - 82;
   if (vehicleId === 'better_pickup') return cx - 56;
   return cx - 51;
+}
+
+function drawPersistentVoidRift(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  tick: number,
+  openScale = 1
+) {
+  if (openScale <= 0.02) return;
+  const s = Math.max(0.05, openScale);
+  const pulse = Math.sin(tick * 0.08) * 1.5;
+  const halfH = Math.round((24 + pulse * 0.6) * s);
+  const halfW = Math.round((11 + pulse * 0.5) * s);
+
+  ctx.save();
+
+  // Ambient purple & cyan dimensional halo
+  const haloGrad = ctx.createRadialGradient(rx, ry, 2, rx, ry, Math.max(8, Math.round(36 * s)));
+  haloGrad.addColorStop(0, 'rgba(232, 121, 249, 0.42)');
+  haloGrad.addColorStop(0.55, 'rgba(139, 92, 246, 0.22)');
+  haloGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = haloGrad;
+  ctx.beginPath();
+  ctx.arc(rx, ry, Math.max(8, Math.round(36 * s)), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Jagged Void Rift silhouette (tall jagged dimensional tear)
+  const drawRiftPath = (expandX: number, expandY: number) => {
+    const w = halfW + expandX;
+    const h = halfH + expandY;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - h);
+    ctx.lineTo(rx + Math.round(w * 0.45), ry - Math.round(h * 0.52));
+    ctx.lineTo(rx + Math.round(w * 0.25), ry - Math.round(h * 0.25));
+    ctx.lineTo(rx + w, ry);
+    ctx.lineTo(rx + Math.round(w * 0.35), ry + Math.round(h * 0.32));
+    ctx.lineTo(rx + Math.round(w * 0.55), ry + Math.round(h * 0.62));
+    ctx.lineTo(rx, ry + h);
+    ctx.lineTo(rx - Math.round(w * 0.5), ry + Math.round(h * 0.58));
+    ctx.lineTo(rx - Math.round(w * 0.28), ry + Math.round(h * 0.24));
+    ctx.lineTo(rx - w, ry - Math.round(h * 0.05));
+    ctx.lineTo(rx - Math.round(w * 0.36), ry - Math.round(h * 0.42));
+    ctx.lineTo(rx - Math.round(w * 0.48), ry - Math.round(h * 0.7));
+    ctx.closePath();
+  };
+
+  // Outer cyan crackle border
+  drawRiftPath(3, 3);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Inner neon magenta glow border
+  drawRiftPath(1, 1);
+  ctx.strokeStyle = '#e879f9';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Pitch-black void interior
+  drawRiftPath(0, 0);
+  ctx.fillStyle = '#030008';
+  ctx.fill();
+
+  // Inner abyssal stars visible inside the torn reality
+  if (s > 0.45) {
+    ctx.fillStyle = '#c084fc';
+    ctx.fillRect(rx - 2, ry - Math.round(halfH * 0.35), 1, 1);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(rx + 2, ry + Math.round(halfH * 0.25), 1, 1);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(rx, ry - 1, 1, 2);
+  }
+
+  // Crackling plasma tendrils from rift tips
+  const flicker = (tick >> 2) % 3;
+  ctx.strokeStyle = flicker === 0 ? '#38bdf8' : '#f0abfc';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(rx - halfW, ry);
+  ctx.lineTo(rx - halfW - 6 - flicker * 2, ry - 4 + flicker * 2);
+  ctx.moveTo(rx + halfW, ry);
+  ctx.lineTo(rx + halfW + 6 + flicker * 2, ry + 3 - flicker * 2);
+  ctx.moveTo(rx, ry - halfH);
+  ctx.lineTo(rx + (flicker - 1) * 4, ry - halfH - 5);
+  ctx.stroke();
+
+  // Orbiting void shards drawn toward the rift
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * Math.PI * 2 + tick * 0.03;
+    const dist = (14 + ((i * 5 + Math.floor(tick * 0.4)) % 14)) * s;
+    const sx = Math.round(rx + Math.cos(ang) * dist * 1.15);
+    const sy = Math.round(ry + Math.sin(ang) * dist * 0.72);
+    ctx.fillStyle = i % 2 === 0 ? '#e879f9' : '#38bdf8';
+    ctx.fillRect(sx, sy, 2, 1);
+  }
+
+  ctx.restore();
 }
 
 function getPackageSlotCoord(
@@ -373,8 +471,8 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     weatherOpeningRef.current = {
       id: weatherOpeningCutscene.id,
       weather: weatherOpeningCutscene.weather,
-      progress: 0,
-      durationFrames: weatherOpeningCutscene.weather === 'eclipsed' ? 260 : 220,
+      startedAtMs: performance.now(),
+      durationMs: weatherOpeningCutscene.weather === 'eclipsed' ? 15000 : 5200,
     };
   }, [weatherOpeningCutscene]);
 
@@ -415,21 +513,33 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       const viewW = internalWRef.current;
 
       // Camera shake during weather opening cutscenes
+      const nowMs = performance.now();
       let shakeX = 0;
       let shakeY = 0;
       const activeOpening = weatherOpeningRef.current;
       if (activeOpening) {
-        const ot = activeOpening.progress / activeOpening.durationFrames;
+        const ot = Math.min(1, Math.max(0, (nowMs - activeOpening.startedAtMs) / activeOpening.durationMs));
         if (activeOpening.weather === 'eclipsed') {
-          if (ot >= 0.36 && ot <= 0.62) {
-            const amp = ot >= 0.42 && ot <= 0.54 ? 3 : 1.5;
+          if (ot >= 0.28 && ot < 0.47) {
+            const ramp = (ot - 0.28) / 0.19;
+            const amp = 0.6 + ramp * 2.2;
+            shakeX = Math.round((Math.random() - 0.5) * 2 * amp);
+            shakeY = Math.round((Math.random() - 0.5) * 2 * amp);
+          } else if (ot >= 0.47 && ot <= 0.57) {
+            const amp = 4.2;
+            shakeX = Math.round((Math.random() - 0.5) * 2 * amp);
+            shakeY = Math.round((Math.random() - 0.5) * 2 * amp);
+          } else if (ot > 0.57 && ot <= 0.72) {
+            const settle = 1 - (ot - 0.57) / 0.15;
+            const amp = settle * 2.4;
             shakeX = Math.round((Math.random() - 0.5) * 2 * amp);
             shakeY = Math.round((Math.random() - 0.5) * 2 * amp);
           }
         } else if (activeOpening.weather === 'galactic') {
-          if (ot >= 0.25 && ot <= 0.68) {
-            shakeX = Math.round((Math.random() - 0.5) * 3);
-            shakeY = Math.round((Math.random() - 0.5) * 3);
+          if (ot >= 0.18 && ot <= 0.62) {
+            const peak = ot >= 0.36 && ot <= 0.52 ? 3.5 : 1.8;
+            shakeX = Math.round((Math.random() - 0.5) * 2 * peak);
+            shakeY = Math.round((Math.random() - 0.5) * 2 * peak);
           }
         }
       }
@@ -471,7 +581,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillRect(moonX + 5, 11, 13, 14);
       }
 
-      // Galactic (Void) starfield, nebula & rift glow
+      // Galactic (Void) starfield, nebula & persistent open Void Rift
       if (curWeather === 'galactic') {
         const starCount = Math.round((34 * viewW) / DEFAULT_INTERNAL_W);
         for (let s = 0; s < starCount; s++) {
@@ -485,6 +595,12 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ctx.fillRect(Math.round(viewW * 0.1), 18, 96, 22);
         ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
         ctx.fillRect(Math.round(viewW * 0.6), 26, 86, 18);
+
+        // Keep Void Rift permanently open in the sky once the opening tear happens
+        const isPlayingVoidOpening = activeOpening?.weather === 'galactic';
+        if (!isPlayingVoidOpening) {
+          drawPersistentVoidRift(ctx, Math.round(viewW * 0.5), 34, tick, 1);
+        }
       }
 
       // Eclipsed sky: stars + persistent blazing Total Solar Eclipse
@@ -496,28 +612,30 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           ctx.fillStyle = s % 2 === 0 ? '#fda4af' : '#fde68a';
           ctx.fillRect(sx, sy, 1, 1);
         }
-        const ex = Math.round(viewW * 0.5);
-        const ey = 32;
-        const pulse = (tick >> 3) % 2;
-        ctx.fillStyle = 'rgba(251, 113, 133, 0.22)';
-        ctx.beginPath();
-        ctx.arc(ex, ey, 22 + pulse * 2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
-        ctx.beginPath();
-        ctx.arc(ex, ey, 15 + pulse, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fbbf24';
-        ctx.beginPath();
-        ctx.arc(ex, ey, 13, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#070208';
-        ctx.beginPath();
-        ctx.arc(ex, ey, 11, 0, Math.PI * 2);
-        ctx.fill();
-        // Diamond ring sparkle
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(ex + 9, ey - 8, 3, 3);
+        if (activeOpening?.weather !== 'eclipsed') {
+          const ex = Math.round(viewW * 0.5);
+          const ey = 32;
+          const pulse = (tick >> 3) % 2;
+          ctx.fillStyle = 'rgba(251, 113, 133, 0.22)';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 22 + pulse * 2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 15 + pulse, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#070208';
+          ctx.beginPath();
+          ctx.arc(ex, ey, 11, 0, Math.PI * 2);
+          ctx.fill();
+          // Diamond ring sparkle
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(ex + 9, ey - 8, 3, 3);
+        }
       }
 
       // Sun
@@ -1132,252 +1250,369 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         return cs.progress < cs.durationFrames;
       });
 
-      // 11. EPIC Weather Opening Cutscenes (Eclipsed Moon Totality & Void Rift)
+      // 11. EPIC Weather Opening Cutscenes (Pure Visual — Zero Text)
       if (weatherOpeningRef.current) {
         const woc = weatherOpeningRef.current;
-        woc.progress += 1;
-        const t = Math.min(1, woc.progress / woc.durationFrames);
+        const elapsedMs = nowMs - woc.startedAtMs;
+        const t = Math.min(1, Math.max(0, elapsedMs / woc.durationMs));
         const centerX = Math.round(viewW / 2);
 
         if (woc.weather === 'eclipsed') {
+          // 15-SECOND DRAMATIC TOTAL SOLAR ECLIPSE CUTSCENE (NO TEXT)
           const sunX = centerX;
-          const sunY = 36;
-          const sunR = 17;
+          const sunY = 32;
+          // Smoothly settle sun radius from cinematic 16px down to 13px persistent size near end
+          const settleT = t > 0.85 ? (t - 0.85) / 0.15 : 0;
+          const sunR = 16 - settleT * 3;
+          const moonR = sunR - 1.5;
 
-          // Fade-out at end
-          const masterAlpha = t > 0.88 ? Math.max(0, (1 - t) / 0.12) : 1;
-          ctx.save();
-          ctx.globalAlpha = masterAlpha;
+          const overlayFade = t > 0.86 ? Math.max(0, 1 - (t - 0.86) / 0.14) : 1;
 
-          // Darkening sky veil that deepens sharply as moon approaches totality
+          // Sky blackout & crimson vignette veil (fades cleanly into Eclipsed weather at end)
           const darkness =
-            t < 0.44
-              ? 0.2 + (t / 0.44) * 0.55
-              : t < 0.85
-              ? 0.72
-              : 0.72 * ((1 - t) / 0.15);
-          ctx.fillStyle = `rgba(10, 2, 12, ${darkness.toFixed(2)})`;
-          ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+            t < 0.18
+              ? (t / 0.18) * 0.25
+              : t < 0.47
+              ? 0.25 + ((t - 0.18) / 0.29) * 0.57
+              : t < 0.86
+              ? 0.82
+              : 0.82 * overlayFade;
+          if (darkness > 0.01) {
+            ctx.fillStyle = `rgba(8, 1, 10, ${darkness.toFixed(3)})`;
+            ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+          }
 
-          // Blazing Sun behind the moon
-          ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
+          // Emerging stars during approach & totality (fades cleanly with overlay)
+          if (t > 0.18) {
+            const starAlpha = Math.min(1, (t - 0.18) / 0.22) * overlayFade;
+            ctx.save();
+            ctx.globalAlpha = starAlpha;
+            const starTotal = Math.round((38 * viewW) / DEFAULT_INTERNAL_W);
+            for (let s = 0; s < starTotal; s++) {
+              const sx = (s * 43 + 11) % viewW;
+              const sy = (s * 27 + 5) % 88;
+              const tw = ((tick >> 4) + s) % 4 === 0;
+              ctx.fillStyle = tw ? '#ffffff' : s % 2 === 0 ? '#fda4af' : '#fde68a';
+              ctx.fillRect(sx, sy, 1, 1);
+            }
+            ctx.restore();
+          }
+
+          // Horizon crimson aurora & lightning flickers as darkness deepens (0.28..0.86)
+          if (t >= 0.28 && t <= 0.88) {
+            const auraFade = overlayFade * Math.min(1, (t - 0.28) / 0.15);
+            ctx.save();
+            ctx.globalAlpha = auraFade;
+            const horizGrad = ctx.createLinearGradient(0, 56, 0, 108);
+            horizGrad.addColorStop(0, 'rgba(159, 18, 57, 0)');
+            horizGrad.addColorStop(0.7, 'rgba(225, 29, 72, 0.28)');
+            horizGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+            ctx.fillStyle = horizGrad;
+            ctx.fillRect(0, 56, viewW, 52);
+
+            // Brief crimson-gold lightning bolts on the distant horizon before totality
+            if (t < 0.47 && ((tick % 19 === 0) || (tick % 29 === 0))) {
+              const boltX = ((tick * 73) % (viewW - 40)) + 20;
+              ctx.strokeStyle = tick % 2 === 0 ? '#fda4af' : '#fde047';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(boltX, 16);
+              ctx.lineTo(boltX - 5, 42);
+              ctx.lineTo(boltX + 4, 58);
+              ctx.lineTo(boltX - 3, 86);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Rotating golden solar rays radiating behind the Sun (fade smoothly near end)
+          const rayIntensity = t < 0.47 ? 1 - (t / 0.47) * 0.45 : overlayFade * 0.7;
+          if (rayIntensity > 0.02) {
+            ctx.save();
+            ctx.globalAlpha = rayIntensity * 0.38;
+            ctx.translate(sunX, sunY);
+            ctx.rotate(t * 2.2);
+            for (let r = 0; r < 12; r++) {
+              ctx.rotate((Math.PI * 2) / 12);
+              ctx.fillStyle = r % 2 === 0 ? '#fde047' : '#fb7185';
+              ctx.beginPath();
+              ctx.moveTo(-2, 0);
+              ctx.lineTo(2, 0);
+              ctx.lineTo(6, 75 + Math.sin(t * 14 + r) * 8);
+              ctx.lineTo(-6, 75 + Math.sin(t * 14 + r) * 8);
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+
+          // Blazing Sun
+          ctx.fillStyle = 'rgba(251, 113, 133, 0.26)';
           ctx.beginPath();
-          ctx.arc(sunX, sunY, sunR + 8, 0, Math.PI * 2);
+          ctx.arc(sunX, sunY, sunR + 10, 0, Math.PI * 2);
           ctx.fill();
+
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.48)';
+          ctx.beginPath();
+          ctx.arc(sunX, sunY, sunR + 4, 0, Math.PI * 2);
+          ctx.fill();
+
           ctx.fillStyle = '#fde047';
           ctx.beginPath();
           ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
           ctx.fill();
+
           ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.arc(sunX, sunY, sunR - 5, 0, Math.PI * 2);
+          ctx.arc(sunX, sunY, Math.max(4, sunR - 5), 0, Math.PI * 2);
           ctx.fill();
 
-          // Moon slides from right sky straight over the Sun (t: 0..0.44)
-          const alignT = Math.min(1, t / 0.44);
-          const easedAlign = 1 - Math.pow(1 - alignT, 2.2);
-          const moonStartX = viewW + 26;
+          // Creeping huge dark Moon gliding slowly across from far right sky to totality at t = 0.47 (~7.05s)
+          const alignT = Math.min(1, t / 0.47);
+          const easedAlign = alignT < 0.5
+            ? 2 * alignT * alignT
+            : 1 - Math.pow(-2 * alignT + 2, 2) / 2;
+          const moonStartX = viewW + 34;
           const moonX = moonStartX + (sunX - moonStartX) * easedAlign;
-          const moonY = 20 + (sunY - 20) * easedAlign;
+          const moonY = 14 + (sunY - 14) * easedAlign;
 
-          ctx.fillStyle = '#070209';
-          ctx.beginPath();
-          ctx.arc(moonX, moonY, sunR - 1, 0, Math.PI * 2);
-          ctx.fill();
-          // Faint lunar rim craters while approaching
-          if (alignT < 0.98) {
-            ctx.fillStyle = '#334155';
-            ctx.fillRect(Math.round(moonX - 6), Math.round(moonY - 4), 4, 3);
-            ctx.fillRect(Math.round(moonX + 3), Math.round(moonY + 4), 3, 3);
+          // Subtle eerie lunar halo when moon enters frame
+          if (alignT < 0.99) {
+            ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+            ctx.beginPath();
+            ctx.arc(moonX, moonY, moonR + 2, 0, Math.PI * 2);
+            ctx.fill();
           }
 
-          // Totality Diamond-Ring Flash & Expanding Shockwaves (t >= 0.44)
-          if (t >= 0.44) {
-            const postT = (t - 0.44) / 0.56;
+          // Dark cratered Moon silhouette
+          ctx.fillStyle = '#070208';
+          ctx.beginPath();
+          ctx.arc(moonX, moonY, moonR, 0, Math.PI * 2);
+          ctx.fill();
 
-            // Blinding initial flash
-            if (postT < 0.24) {
-              const flashAlpha = (1 - postT / 0.24) * 0.85;
-              ctx.fillStyle = `rgba(255, 248, 220, ${flashAlpha.toFixed(2)})`;
+          if (alignT < 0.97) {
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(Math.round(moonX - 6), Math.round(moonY - 5), 4, 3);
+            ctx.fillRect(Math.round(moonX + 3), Math.round(moonY + 4), 4, 3);
+            ctx.fillRect(Math.round(moonX - 2), Math.round(moonY + 6), 3, 2);
+            ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
+            ctx.beginPath();
+            ctx.arc(moonX, moonY, moonR, -Math.PI * 0.6, Math.PI * 0.6);
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.25)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+
+          // Baily's Beads crescent sparkle just before totality (t: 0.41..0.47)
+          if (t >= 0.41 && t < 0.47) {
+            const beadInt = Math.sin(((t - 0.41) / 0.06) * Math.PI);
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.95 * beadInt).toFixed(2)})`;
+            ctx.fillRect(sunX - sunR + 1, sunY - 4, 3, 3);
+            ctx.fillRect(sunX - sunR + 2, sunY + 3, 2, 2);
+          }
+
+          // TOTALITY IMPACT & AFTERMATH (t >= 0.47 -> 7.05s..15.0s)
+          if (t >= 0.47) {
+            const postT = (t - 0.47) / 0.53;
+
+            // Blinding white-gold Totality flash (0.47..0.54)
+            if (postT < 0.16) {
+              const flashAlpha = Math.pow(1 - postT / 0.16, 1.5) * 0.92;
+              ctx.fillStyle = `rgba(255, 248, 225, ${flashAlpha.toFixed(3)})`;
               ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
             }
 
-            // Fiery crimson & gold corona around totality
-            const coronaPulse = Math.sin(postT * 20) * 2;
+            // Fiery crimson & gold corona + solar prominences around totality
+            const coronaPulse = Math.sin(postT * 34) * 2.2 * overlayFade;
+            ctx.save();
+            ctx.globalAlpha = 0.45 + 0.55 * overlayFade;
+
             ctx.strokeStyle = '#fb7185';
-            ctx.lineWidth = 3;
+            ctx.lineWidth = 2 + overlayFade * 1.5;
             ctx.beginPath();
-            ctx.arc(sunX, sunY, sunR + 4 + coronaPulse, 0, Math.PI * 2);
+            ctx.arc(sunX, sunY, sunR + 3 + coronaPulse, 0, Math.PI * 2);
             ctx.stroke();
 
             ctx.strokeStyle = '#fbbf24';
             ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.arc(sunX, sunY, sunR + 1, 0, Math.PI * 2);
+            ctx.arc(sunX, sunY, sunR + 0.5, 0, Math.PI * 2);
             ctx.stroke();
 
-            // Diamond ring flare
+            // Animated crimson solar prominences erupting around the rim
+            for (let p = 0; p < 6; p++) {
+              const pang = (p / 6) * Math.PI * 2 + postT * 1.4;
+              const pLen = 3 + Math.sin(postT * 24 + p * 2) * 3 * overlayFade;
+              const px = Math.round(sunX + Math.cos(pang) * (sunR + pLen));
+              const py = Math.round(sunY + Math.sin(pang) * (sunR + pLen));
+              ctx.fillStyle = p % 2 === 0 ? '#fb7185' : '#fde047';
+              ctx.fillRect(px - 1, py - 1, 2, 2);
+            }
+
+            // Diamond ring flare (matches persistent eclipse upper-right rim)
+            const diamondSize = postT < 0.25 ? 5 : 3;
             ctx.fillStyle = '#ffffff';
-            ctx.fillRect(sunX + 11, sunY - 12, 4, 4);
+            ctx.fillRect(
+              sunX + Math.round(sunR * 0.68),
+              sunY - Math.round(sunR * 0.62),
+              diamondSize,
+              diamondSize
+            );
+            ctx.restore();
 
-            // Expanding twin shockwave rings
-            const waveR1 = postT * (viewW * 0.72);
-            ctx.strokeStyle = `rgba(251, 113, 133, ${Math.max(0, 1 - postT * 1.15).toFixed(2)})`;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(sunX, sunY, waveR1, 0, Math.PI * 2);
-            ctx.stroke();
-
-            if (postT > 0.08) {
-              const waveR2 = (postT - 0.08) * (viewW * 0.65);
-              ctx.strokeStyle = `rgba(251, 191, 36, ${Math.max(0, 1 - postT * 1.25).toFixed(2)})`;
+            // Twin expanding shockwave rings across the sky & road
+            if (postT < 0.68) {
+              const w1 = (postT / 0.68) * (viewW * 0.82);
+              ctx.strokeStyle = `rgba(251, 113, 133, ${Math.max(0, 1 - postT / 0.68).toFixed(2)})`;
+              ctx.lineWidth = 2.5;
+              ctx.beginPath();
+              ctx.arc(sunX, sunY, w1, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            if (postT > 0.06 && postT < 0.78) {
+              const w2 = ((postT - 0.06) / 0.72) * (viewW * 0.75);
+              ctx.strokeStyle = `rgba(251, 191, 36, ${Math.max(0, 1 - (postT - 0.06) / 0.72).toFixed(2)})`;
               ctx.lineWidth = 2;
               ctx.beginPath();
-              ctx.arc(sunX, sunY, waveR2, 0, Math.PI * 2);
+              ctx.arc(sunX, sunY, w2, 0, Math.PI * 2);
               ctx.stroke();
             }
 
-            // Vertical crimson solar pillars
-            for (let b = -3; b <= 3; b++) {
-              const bx = sunX + b * 44;
-              const bw = Math.max(1, Math.round((1 - postT) * 5));
-              ctx.fillStyle = b % 2 === 0 ? 'rgba(251, 113, 133, 0.25)' : 'rgba(251, 191, 36, 0.2)';
-              ctx.fillRect(bx - Math.floor(bw / 2), 0, bw, INTERNAL_H);
+            // 7 crimson & gold celestial light pillars (fade out smoothly toward end)
+            if (overlayFade > 0.02) {
+              ctx.save();
+              ctx.globalAlpha = overlayFade;
+              for (let b = -3; b <= 3; b++) {
+                const bx = sunX + b * Math.round(viewW * 0.13);
+                const shimmer = 0.6 + 0.4 * Math.sin(postT * 28 + b * 1.7);
+                const bw = Math.max(1, Math.round((1 - postT * 0.65) * 6 * shimmer));
+                ctx.fillStyle =
+                  b % 2 === 0 ? 'rgba(251, 113, 133, 0.24)' : 'rgba(251, 191, 36, 0.2)';
+                ctx.fillRect(bx - Math.floor(bw / 2), 0, bw, INTERNAL_H);
+              }
+
+              // Rising solar eclipse ember storm across entire viewport
+              for (let e = 0; e < 32; e++) {
+                const ex = (e * 37 + Math.round(postT * 240 + Math.sin(postT * 12 + e) * 10)) % viewW;
+                const ey = INTERNAL_H - ((e * 19 + Math.round(postT * 320)) % INTERNAL_H);
+                ctx.fillStyle = e % 3 === 0 ? '#ffffff' : e % 2 === 0 ? '#fb7185' : '#fde047';
+                ctx.fillRect(ex, ey, 2, 2);
+              }
+              ctx.restore();
             }
-
-            // Swirling eclipse embers across screen
-            for (let e = 0; e < 22; e++) {
-              const ex = ((e * 37 + Math.round(postT * 140)) % viewW);
-              const ey = (INTERNAL_H - ((e * 19 + Math.round(postT * 180)) % INTERNAL_H));
-              ctx.fillStyle = e % 2 === 0 ? '#fb7185' : '#fde047';
-              ctx.fillRect(ex, ey, 2, 2);
-            }
-
-            // Pixel Title Banner
-            ctx.fillStyle = 'rgba(7, 2, 10, 0.82)';
-            ctx.fillRect(centerX - 88, 62, 176, 26);
-            ctx.strokeStyle = '#fb7185';
-            ctx.lineWidth = 1;
-            ctx.strokeRect(centerX - 88, 62, 176, 26);
-
-            ctx.textAlign = 'center';
-            ctx.font = 'bold 9px monospace';
-            ctx.fillStyle = '#fde047';
-            ctx.fillText('TOTAL SOLAR ECLIPSE', centerX, 74);
-            ctx.font = 'bold 7px monospace';
-            ctx.fillStyle = '#fda4af';
-            ctx.fillText('MILLION TIER · 6.2X MUTATION', centerX, 84);
-            ctx.textAlign = 'left';
-          } else {
-            // Approaching subtitle
-            ctx.fillStyle = 'rgba(7, 2, 10, 0.72)';
-            ctx.fillRect(centerX - 78, 65, 156, 16);
-            ctx.textAlign = 'center';
-            ctx.font = 'bold 7px monospace';
-            ctx.fillStyle = '#fca5a5';
-            ctx.fillText('THE MOON APPROACHES...', centerX, 76);
-            ctx.textAlign = 'left';
           }
-
-          ctx.restore();
         } else if (woc.weather === 'galactic') {
-          // VOID OPENING CUTSCENE
+          // DRAMATIC VOID RIFT OPENING CUTSCENE (RIFT TEARS OPEN & STAYS OPEN — NO TEXT)
           const rx = centerX;
-          const ry = 40;
-          const masterAlpha = t > 0.86 ? Math.max(0, (1 - t) / 0.14) : 1;
+          const ry = 34;
+          const overlayFade = t > 0.82 ? Math.max(0, 1 - (t - 0.82) / 0.18) : 1;
+
           ctx.save();
-          ctx.globalAlpha = masterAlpha;
 
-          ctx.fillStyle = `rgba(9, 2, 22, ${(0.55 * Math.sin(t * Math.PI)).toFixed(2)})`;
-          ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
-
-          // Jagged void crack in space-time (0 -> 0.42)
-          if (t < 0.48) {
-            const tearH = Math.round((t / 0.48) * 44);
-            ctx.strokeStyle = '#e879f9';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.moveTo(rx, ry - tearH);
-            ctx.lineTo(rx - 6, ry - Math.round(tearH * 0.4));
-            ctx.lineTo(rx + 7, ry + Math.round(tearH * 0.25));
-            ctx.lineTo(rx, ry + tearH);
-            ctx.stroke();
-
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 1;
-            ctx.stroke();
+          // Darkening space-time veil during the rip (fades smoothly back to galactic night)
+          const darkAlpha =
+            t < 0.22
+              ? (t / 0.22) * 0.62
+              : t < 0.72
+              ? 0.62
+              : 0.62 * overlayFade;
+          if (darkAlpha > 0.01) {
+            ctx.fillStyle = `rgba(6, 1, 18, ${darkAlpha.toFixed(3)})`;
+            ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
           }
 
-          // Expanding Void Singularity + Accretion Rings (0.3 -> 1.0)
-          if (t >= 0.28) {
-            const vt = (t - 0.28) / 0.72;
-            const coreR = Math.round(4 + Math.sin(Math.min(1, vt * 1.4) * Math.PI * 0.5) * 16);
+          // Phase 1 (0.00..0.32): Hairline dimensional fracture splits the sky vertically
+          if (t < 0.44) {
+            const crackProgress = Math.min(1, t / 0.28);
+            const crackH = Math.round(6 + crackProgress * 30);
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(rx, ry - crackH);
+            ctx.lineTo(rx - 5, ry - Math.round(crackH * 0.42));
+            ctx.lineTo(rx + 6, ry + Math.round(crackH * 0.22));
+            ctx.lineTo(rx - 3, ry + Math.round(crackH * 0.65));
+            ctx.lineTo(rx, ry + crackH);
+            ctx.stroke();
 
-            // Shockwave ring
-            if (vt > 0.18) {
-              const swR = (vt - 0.18) * (viewW * 0.68);
-              ctx.strokeStyle = `rgba(192, 132, 252, ${Math.max(0, 1 - vt).toFixed(2)})`;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+
+            // Branching violet-cyan reality lightning cracks
+            if (t > 0.14) {
+              ctx.strokeStyle = t % 0.08 < 0.04 ? '#e879f9' : '#38bdf8';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(rx - 5, ry - Math.round(crackH * 0.4));
+              ctx.lineTo(rx - 22 - Math.round(crackProgress * 26), ry - 18);
+              ctx.moveTo(rx + 6, ry + Math.round(crackH * 0.2));
+              ctx.lineTo(rx + 24 + Math.round(crackProgress * 28), ry + 14);
+              ctx.stroke();
+            }
+          }
+
+          // Phase 2 & 3 (0.28..1.00): Void Rift wrenches dramatically open & locks permanently in sky
+          if (t >= 0.28) {
+            const openT = Math.min(1, (t - 0.28) / 0.34);
+            // Elastic overshoot recoil when snapping open
+            const openScale =
+              openT < 0.72
+                ? (openT / 0.72) * 1.22
+                : 1.22 - ((openT - 0.72) / 0.28) * 0.22;
+
+            // Sharp purple-white flash when reality tears wide open
+            if (t >= 0.36 && t <= 0.49) {
+              const flash = Math.sin(((t - 0.36) / 0.13) * Math.PI) * 0.72;
+              ctx.fillStyle = `rgba(240, 171, 252, ${flash.toFixed(2)})`;
+              ctx.fillRect(-4, -4, viewW + 8, INTERNAL_H + 8);
+            }
+
+            // Twin expanding dimensional shockwave rings
+            const waveT = (t - 0.28) / 0.72;
+            if (waveT < 0.85) {
+              const sw1 = (waveT / 0.85) * (viewW * 0.78);
+              ctx.strokeStyle = `rgba(232, 121, 249, ${Math.max(0, 1 - waveT / 0.85).toFixed(2)})`;
+              ctx.lineWidth = 2.5;
+              ctx.beginPath();
+              ctx.arc(rx, ry, sw1, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            if (waveT > 0.1 && waveT < 0.95) {
+              const sw2 = ((waveT - 0.1) / 0.85) * (viewW * 0.7);
+              ctx.strokeStyle = `rgba(56, 189, 248, ${Math.max(0, 1 - (waveT - 0.1) / 0.85).toFixed(2)})`;
               ctx.lineWidth = 2;
               ctx.beginPath();
-              ctx.arc(rx, ry, swR, 0, Math.PI * 2);
+              ctx.arc(rx, ry, sw2, 0, Math.PI * 2);
               ctx.stroke();
             }
 
-            // Outer purple-cyan ring
-            ctx.strokeStyle = '#c084fc';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(rx, ry, coreR + 5, 0, Math.PI * 2);
-            ctx.stroke();
-
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.arc(rx, ry, coreR + 9, 0, Math.PI * 2);
-            ctx.stroke();
-
-            // Event horizon black core
-            ctx.fillStyle = '#05010c';
-            ctx.beginPath();
-            ctx.arc(rx, ry, coreR, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Inward swirling cosmic shards
-            for (let s = 0; s < 14; s++) {
-              const ang = (s / 14) * Math.PI * 2 + vt * 10;
-              const dist = Math.max(4, (1 - (vt % 0.5) * 2) * 58);
-              ctx.fillStyle = s % 2 === 0 ? '#e879f9' : '#38bdf8';
-              ctx.fillRect(
-                Math.round(rx + Math.cos(ang) * dist),
-                Math.round(ry + Math.sin(ang) * dist),
-                2,
-                2
-              );
+            // Gravitational pull streaks rushing from edges toward the open rift
+            if (overlayFade > 0.02) {
+              ctx.save();
+              ctx.globalAlpha = overlayFade;
+              for (let s = 0; s < 18; s++) {
+                const ang = (s / 18) * Math.PI * 2 + waveT * 2.2;
+                const d = 14 + ((1 - ((waveT * 2.4 + s * 0.17) % 1)) * 78);
+                ctx.fillStyle = s % 2 === 0 ? '#e879f9' : '#38bdf8';
+                ctx.fillRect(
+                  Math.round(rx + Math.cos(ang) * d),
+                  Math.round(ry + Math.sin(ang) * d * 0.62),
+                  2,
+                  2
+                );
+              }
+              ctx.restore();
             }
 
-            // Title Card
-            if (vt > 0.14) {
-              ctx.fillStyle = 'rgba(8, 2, 20, 0.84)';
-              ctx.fillRect(centerX - 84, 68, 168, 26);
-              ctx.strokeStyle = '#c084fc';
-              ctx.lineWidth = 1;
-              ctx.strokeRect(centerX - 84, 68, 168, 26);
-
-              ctx.textAlign = 'center';
-              ctx.font = 'bold 9px monospace';
-              ctx.fillStyle = '#e879f9';
-              ctx.fillText('VOID RIFT OPENED', centerX, 80);
-              ctx.font = 'bold 7px monospace';
-              ctx.fillStyle = '#7dd3fc';
-              ctx.fillText('LEGENDARY · 6.0X VOIDED', centerX, 90);
-              ctx.textAlign = 'left';
-            }
+            // Render the persistent Void Rift itself at full opacity so it stays seamlessly when cutscene finishes!
+            drawPersistentVoidRift(ctx, rx, ry, tick, openScale);
           }
 
           ctx.restore();
         }
 
-        if (woc.progress >= woc.durationFrames) {
+        if (elapsedMs >= woc.durationMs) {
           weatherOpeningRef.current = null;
         }
       }
