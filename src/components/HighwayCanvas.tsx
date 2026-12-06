@@ -16,7 +16,7 @@ import {
 } from '../types/game';
 import { drawPixelPackage, drawVehicle } from '../utils/pixelSprites';
 
-const INTERNAL_W = 320;
+const DEFAULT_INTERNAL_W = 320;
 const INTERNAL_H = 160;
 
 interface HighwayCanvasProps {
@@ -86,10 +86,11 @@ interface PackageHitbox {
   h: number;
 }
 
-function getTruckX(vehicleId: VehicleId): number {
-  if (vehicleId === 'semi_truck') return 78;
-  if (vehicleId === 'better_pickup') return 104;
-  return 109;
+function getTruckX(vehicleId: VehicleId, canvasW: number): number {
+  const cx = Math.round(canvasW / 2);
+  if (vehicleId === 'semi_truck') return cx - 82;
+  if (vehicleId === 'better_pickup') return cx - 56;
+  return cx - 51;
 }
 
 function getPackageSlotCoord(
@@ -120,9 +121,10 @@ function getPackageSlotCoord(
   };
 }
 
-function createWeatherParticles(weather: WeatherType): Particle[] {
+function createWeatherParticles(weather: WeatherType, canvasW = DEFAULT_INTERNAL_W): Particle[] {
   const particles: Particle[] = [];
-  const count =
+  const scale = Math.max(1, canvasW / DEFAULT_INTERNAL_W);
+  const baseCount =
     weather === 'rainy'
       ? 75
       : weather === 'thunder'
@@ -132,9 +134,10 @@ function createWeatherParticles(weather: WeatherType): Particle[] {
       : weather === 'galactic'
       ? 35
       : 10;
+  const count = Math.round(baseCount * scale);
   for (let i = 0; i < count; i++) {
     particles.push({
-      x: Math.random() * INTERNAL_W,
+      x: Math.random() * canvasW,
       y: Math.random() * INTERNAL_H,
       vx:
         weather === 'thunder'
@@ -180,7 +183,9 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   lastFallEvent,
   onToggleLock,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const internalWRef = useRef<number>(DEFAULT_INTERNAL_W);
   const hitboxesRef = useRef<PackageHitbox[]>([]);
   const [hoveredPkgId, setHoveredPkgId] = useState<string | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{
@@ -210,15 +215,39 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   const weatherParticlesRef = useRef<Particle[]>(createWeatherParticles(weather));
 
   useEffect(() => {
-    weatherParticlesRef.current = createWeatherParticles(weather);
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const updateResolution = () => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nextW = Math.max(220, Math.round((rect.width / rect.height) * INTERNAL_H));
+      if (nextW !== internalWRef.current) {
+        internalWRef.current = nextW;
+        canvas.width = nextW;
+        canvas.height = INTERNAL_H;
+        weatherParticlesRef.current = createWeatherParticles(weatherRef.current, nextW);
+      }
+    };
+
+    updateResolution();
+    const ro = new ResizeObserver(updateResolution);
+    ro.observe(container);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    weatherParticlesRef.current = createWeatherParticles(weather, internalWRef.current);
   }, [weather]);
 
   useEffect(() => {
     if (!lastDeliveredEvent) return;
+    const cx = Math.round(internalWRef.current / 2);
     bannersRef.current.push({
       id: lastDeliveredEvent.id,
       text: `+${formatMoney(lastDeliveredEvent.payout)}`,
-      x: 162,
+      x: cx + 2,
       y: 66,
       color: '#34d399',
       life: 0,
@@ -232,9 +261,9 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         locked: false,
         mutations: [],
       },
-      startX: 152,
+      startX: cx - 8,
       startY: 96,
-      targetX: 175,
+      targetX: cx + 15,
       targetY: 78,
       progress: 0,
     });
@@ -242,10 +271,11 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
   useEffect(() => {
     if (!lastMutationEvent) return;
+    const cx = Math.round(internalWRef.current / 2);
     bannersRef.current.push({
       id: lastMutationEvent.id,
       text: lastMutationEvent.label,
-      x: 118,
+      x: cx - 42,
       y: 68,
       color: '#fbbf24',
       life: 0,
@@ -272,10 +302,11 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
   useEffect(() => {
     if (!lastFallEvent) return;
+    const cx = Math.round(internalWRef.current / 2);
     bannersRef.current.push({
       id: lastFallEvent.id,
       text: 'PKG FELL OFF!',
-      x: 106,
+      x: cx - 54,
       y: 76,
       color: '#f87171',
       life: 0,
@@ -303,6 +334,8 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       const speedMult = VEHICLES[curVehicle]?.speedMultiplier || 1;
       distance += speedMult;
 
+      const viewW = internalWRef.current;
+
       ctx.imageSmoothingEnabled = false;
       const meta = WEATHER_META[curWeather];
 
@@ -311,44 +344,47 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       skyGrad.addColorStop(0, meta.skyTop);
       skyGrad.addColorStop(1, meta.skyBottom);
       ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, INTERNAL_W, 98);
+      ctx.fillRect(0, 0, viewW, 98);
 
       // Ambient Thunder flash
       if (curWeather === 'thunder' && tick % 210 > 205) {
         ctx.fillStyle = 'rgba(224, 242, 254, 0.25)';
-        ctx.fillRect(0, 0, INTERNAL_W, 98);
+        ctx.fillRect(0, 0, viewW, 98);
       }
 
       // Galactic starfield & nebula glow
       if (curWeather === 'galactic') {
-        for (let s = 0; s < 34; s++) {
-          const sx = (s * 47 + 13) % INTERNAL_W;
+        const starCount = Math.round((34 * viewW) / DEFAULT_INTERNAL_W);
+        for (let s = 0; s < starCount; s++) {
+          const sx = (s * 47 + 13) % viewW;
           const sy = (s * 29 + 7) % 86;
           const blink = ((tick >> 4) + s) % 5 === 0;
           ctx.fillStyle = blink ? '#f0abfc' : s % 3 === 0 ? '#fde047' : '#e2e8f0';
           ctx.fillRect(sx, sy, 1, 1);
         }
         ctx.fillStyle = 'rgba(168, 85, 247, 0.16)';
-        ctx.fillRect(28, 18, 96, 22);
+        ctx.fillRect(Math.round(viewW * 0.1), 18, 96, 22);
         ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
-        ctx.fillRect(190, 26, 86, 18);
+        ctx.fillRect(Math.round(viewW * 0.6), 26, 86, 18);
       }
 
       // Sun
       if (curWeather === 'sunny') {
+        const sunX = viewW - 64;
         ctx.fillStyle = 'rgba(253, 224, 71, 0.22)';
-        ctx.fillRect(256, 12, 26, 26);
+        ctx.fillRect(sunX, 12, 26, 26);
         ctx.fillStyle = '#fef08a';
-        ctx.fillRect(259, 15, 20, 20);
+        ctx.fillRect(sunX + 3, 15, 20, 20);
         ctx.fillStyle = '#fde047';
-        ctx.fillRect(262, 18, 14, 14);
+        ctx.fillRect(sunX + 6, 18, 14, 14);
       }
 
       // Clouds
       if (curWeather !== 'galactic') {
-        const cloudCount = curWeather === 'sunny' ? 3 : 5;
+        const baseClouds = curWeather === 'sunny' ? 3 : 5;
+        const cloudCount = Math.max(baseClouds, Math.round((baseClouds * viewW) / DEFAULT_INTERNAL_W));
         for (let i = 0; i < cloudCount; i++) {
-          const span = INTERNAL_W + 70;
+          const span = viewW + 70;
           const rawCx =
             i * 86 -
             distance * (curWeather === 'rainy' || curWeather === 'thunder' ? 0.28 : 0.12);
@@ -377,7 +413,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           : curWeather === 'galactic'
           ? '#1e1038'
           : '#334155';
-      for (let mx = -120; mx < INTERNAL_W + 120; mx += 60) {
+      for (let mx = -120; mx < viewW + 120; mx += 60) {
         const bx = Math.round(mx - mtnOffset);
         ctx.beginPath();
         ctx.moveTo(bx, 90);
@@ -402,10 +438,10 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           : curWeather === 'rainy' || curWeather === 'thunder'
           ? '#1e3a2f'
           : '#2d5a34';
-      ctx.fillRect(0, 86, INTERNAL_W, 14);
+      ctx.fillRect(0, 86, viewW, 14);
 
       const treeOffset = (distance * 1.1) % 72;
-      for (let tx = -72; tx < INTERNAL_W + 72; tx += 36) {
+      for (let tx = -72; tx < viewW + 72; tx += 36) {
         const rx = Math.round(tx - treeOffset);
         ctx.fillStyle = '#451a03';
         ctx.fillRect(rx + 5, 82, 2, 7);
@@ -429,7 +465,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       const poleOffset = (distance * 1.5) % 120;
       ctx.fillStyle = '#3f2e21';
-      for (let px = -120; px < INTERNAL_W + 120; px += 120) {
+      for (let px = -120; px < viewW + 120; px += 120) {
         const rpx = Math.round(px - poleOffset);
         ctx.fillRect(rpx, 58, 2, 34);
         ctx.fillRect(rpx - 3, 61, 8, 2);
@@ -440,7 +476,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       // 4. Roadside House
       if (curHouseProgress !== null) {
-        const hx = Math.round(340 - curHouseProgress * 430);
+        const hx = Math.round((viewW + 20) - curHouseProgress * (viewW + 110));
         const hy = 52;
 
         ctx.fillStyle = curWeather === 'snowy' ? '#e2e8f0' : '#3f6212';
@@ -483,13 +519,13 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       // 5. Guardrail & Highway Asphalt
       ctx.fillStyle = curWeather === 'snowy' ? '#cbd5e1' : '#78716c';
-      ctx.fillRect(0, 96, INTERNAL_W, 6);
+      ctx.fillRect(0, 96, viewW, 6);
 
       const railOffset = (distance * 2.4) % 24;
       ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(0, 93, INTERNAL_W, 2);
+      ctx.fillRect(0, 93, viewW, 2);
       ctx.fillStyle = '#475569';
-      for (let gx = -24; gx < INTERNAL_W + 24; gx += 24) {
+      for (let gx = -24; gx < viewW + 24; gx += 24) {
         ctx.fillRect(Math.round(gx - railOffset), 92, 2, 7);
       }
 
@@ -499,22 +535,22 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           : curWeather === 'galactic'
           ? '#1b1729'
           : '#262933';
-      ctx.fillRect(0, 102, INTERNAL_W, 48);
+      ctx.fillRect(0, 102, viewW, 48);
 
       ctx.fillStyle = '#eab308';
-      ctx.fillRect(0, 104, INTERNAL_W, 2);
+      ctx.fillRect(0, 104, viewW, 2);
 
       const stripeOffset = (distance * 3.2) % 36;
       ctx.fillStyle = '#f8fafc';
-      for (let sx = -36; sx < INTERNAL_W + 36; sx += 36) {
+      for (let sx = -36; sx < viewW + 36; sx += 36) {
         ctx.fillRect(Math.round(sx - stripeOffset), 125, 16, 2);
       }
 
       ctx.fillStyle = curWeather === 'snowy' ? '#94a3b8' : '#3f3b36';
-      ctx.fillRect(0, 148, INTERNAL_W, 12);
+      ctx.fillRect(0, 148, viewW, 12);
 
       // 6. Centered Vehicle + Exhaust
-      const truckX = getTruckX(curVehicle);
+      const truckX = getTruckX(curVehicle, viewW);
       const bounceFreq = curVehicle === 'semi_truck' ? 0.18 : 0.28;
       const bounce = Math.sin(tick * bounceFreq) > 0.76 ? -1 : 0;
       const truckY = 104 + bounce;
@@ -580,10 +616,11 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       for (const p of weatherParticlesRef.current) {
         p.x += p.vx;
         p.y += p.vy;
-        if (p.x < 0) p.x += INTERNAL_W;
+        if (p.x < 0) p.x += viewW;
+        if (p.x > viewW) p.x -= viewW;
         if (p.y > INTERNAL_H) {
           p.y = -4;
-          p.x = Math.random() * INTERNAL_W;
+          p.x = Math.random() * viewW;
         } else if (p.y < -4) {
           p.y = INTERNAL_H;
         }
@@ -623,7 +660,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           ctx.globalAlpha = alpha;
           if (t < 0.22) {
             ctx.fillStyle = 'rgba(224, 242, 254, 0.32)';
-            ctx.fillRect(0, 0, INTERNAL_W, INTERNAL_H);
+            ctx.fillRect(0, 0, viewW, INTERNAL_H);
           }
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 3;
@@ -656,7 +693,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           const impactT = 0.55;
           if (t < impactT) {
             const st = t / impactT;
-            const startX = INTERNAL_W - 12;
+            const startX = viewW - 12;
             const startY = 8;
             const sx = startX + (cx - startX) * st;
             const sy = startY + (cy - startY) * st;
@@ -696,7 +733,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           const radius = Math.round(8 + pulse * 18);
           ctx.save();
           ctx.fillStyle = 'rgba(15, 5, 36, 0.42)';
-          ctx.fillRect(0, 0, INTERNAL_W, INTERNAL_H);
+          ctx.fillRect(0, 0, viewW, INTERNAL_H);
 
           // Outer purple ring
           ctx.strokeStyle = '#c084fc';
@@ -756,7 +793,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const cx = ((e.clientX - rect.left) / rect.width) * INTERNAL_W;
+    const cx = ((e.clientX - rect.left) / rect.width) * internalWRef.current;
     const cy = ((e.clientY - rect.top) / rect.height) * INTERNAL_H;
 
     for (let i = hitboxesRef.current.length - 1; i >= 0; i--) {
@@ -796,7 +833,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       bannersRef.current.push({
         id: `lock-${Date.now()}`,
         text: hit.pkg.locked ? 'UNLOCKED' : 'LOCKED',
-        x: 138,
+        x: Math.round(internalWRef.current / 2) - 22,
         y: 80,
         color: hit.pkg.locked ? '#94a3b8' : '#fbbf24',
         life: 0,
@@ -811,10 +848,13 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     : null;
 
   return (
-    <div className="relative w-full h-full flex items-center justify-center bg-[#0d1017] border-2 border-[#2D3342] overflow-hidden select-none">
+    <div
+      ref={containerRef}
+      className="relative w-full h-full flex items-center justify-center bg-[#0d1017] overflow-hidden select-none"
+    >
       <canvas
         ref={canvasRef}
-        width={INTERNAL_W}
+        width={DEFAULT_INTERNAL_W}
         height={INTERNAL_H}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => {

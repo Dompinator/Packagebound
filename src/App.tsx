@@ -923,22 +923,20 @@ export default function App() {
 
   if (!authReady || !user) {
     return (
-      <div className="h-screen overflow-hidden bg-[#111318] text-[#F4F1EA] relative flex items-center justify-center p-4">
-        <div className="absolute inset-0 opacity-35 pointer-events-none flex items-center justify-center overflow-hidden">
-          <div className="w-full max-w-6xl aspect-[2/1]">
-            <HighwayCanvas
-              weather="sunny"
-              vehicleId="rusty_pickup"
-              equippedSkin="rusty"
-              cargo={[]}
-              houseIncomingProgress={null}
-              lastDeliveredEvent={null}
-              lastMutationEvent={null}
-              lastCutsceneEvent={null}
-              lastFallEvent={null}
-              onToggleLock={() => {}}
-            />
-          </div>
+      <div className="h-screen w-screen overflow-hidden bg-[#111318] text-[#F4F1EA] relative flex items-center justify-center p-4">
+        <div className="absolute inset-0 opacity-40 pointer-events-none">
+          <HighwayCanvas
+            weather="sunny"
+            vehicleId="rusty_pickup"
+            equippedSkin="rusty"
+            cargo={[]}
+            houseIncomingProgress={null}
+            lastDeliveredEvent={null}
+            lastMutationEvent={null}
+            lastCutsceneEvent={null}
+            lastFallEvent={null}
+            onToggleLock={() => {}}
+          />
         </div>
         <div className="relative z-10 max-w-md w-full bg-[#161922]/95 border-2 border-[#363E52] p-6 shadow-2xl">
           <h1 className="font-pixel text-2xl text-amber-400 mb-2">
@@ -972,10 +970,10 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#111318] text-[#F4F1EA] flex flex-col">
+    <div className="min-h-screen md:h-screen w-full md:overflow-hidden bg-[#111318] text-[#F4F1EA] flex flex-col">
       {/* Top Bar Contract: 3 Zones */}
       <header className="border-b-2 border-[#262B38] bg-[#161922] px-4 py-2 shrink-0">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-6">
+        <div className="w-full flex items-center justify-between gap-6">
           <span className="font-pixel text-base text-amber-400 tracking-tight whitespace-nowrap shrink-0">
             Packagebound
           </span>
@@ -1046,27 +1044,25 @@ export default function App() {
         </div>
       </header>
 
-      {/* Non-scrolling Main Viewport */}
-      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 py-3 flex flex-col gap-3">
-        <div className="flex-1 min-h-0 flex items-center justify-center">
-          <div className="w-full max-w-[calc((100vh-232px)*2)] aspect-[2/1]">
-            <HighwayCanvas
-              weather={globalWeather.currentWeather}
-              vehicleId={vehicleId}
-              equippedSkin={equippedSkin}
-              cargo={cargo}
-              houseIncomingProgress={houseProgress}
-              lastDeliveredEvent={lastDeliveredEvent}
-              lastMutationEvent={lastMutationEvent}
-              lastCutsceneEvent={lastCutsceneEvent}
-              lastFallEvent={lastFallEvent}
-              onToggleLock={handleToggleLock}
-            />
-          </div>
+      {/* Full-Screen Non-scrolling Main Viewport */}
+      <main className="flex-1 min-h-0 w-full flex flex-col">
+        <div className="flex-1 min-h-[260px] w-full">
+          <HighwayCanvas
+            weather={globalWeather.currentWeather}
+            vehicleId={vehicleId}
+            equippedSkin={equippedSkin}
+            cargo={cargo}
+            houseIncomingProgress={houseProgress}
+            lastDeliveredEvent={lastDeliveredEvent}
+            lastMutationEvent={lastMutationEvent}
+            lastCutsceneEvent={lastCutsceneEvent}
+            lastFallEvent={lastFallEvent}
+            onToggleLock={handleToggleLock}
+          />
         </div>
 
         {/* Compact Bottom Workbench */}
-        <div className="shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
+        <div className="shrink-0 w-full px-3 py-2.5 bg-[#111318] border-t-2 border-[#262B38] grid grid-cols-1 lg:grid-cols-12 gap-3">
           <div className="lg:col-span-8">
             <CargoDock
               cargo={cargo}
