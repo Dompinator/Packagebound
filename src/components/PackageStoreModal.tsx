@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, Package, X } from 'lucide-react';
+import { Clock, Package, Star, X } from 'lucide-react';
 import {
   PACKAGE_CATALOG,
   PACKAGE_ORDER,
@@ -16,6 +16,9 @@ interface PackageStoreModalProps {
   shopState: GlobalShopState;
   restockRemainingMs: number;
   buyingType: PackageType | null;
+  starredPackages: PackageType[];
+  notifPermission: NotificationPermission | 'unsupported';
+  onToggleStar: (type: PackageType) => void;
   onClose: () => void;
   onBuyPackage: (type: PackageType) => void;
 }
@@ -35,6 +38,9 @@ export const PackageStoreModal: React.FC<PackageStoreModalProps> = ({
   shopState,
   restockRemainingMs,
   buyingType,
+  starredPackages,
+  notifPermission,
+  onToggleStar,
   onClose,
   onBuyPackage,
 }) => {
@@ -88,9 +94,16 @@ export const PackageStoreModal: React.FC<PackageStoreModalProps> = ({
         </div>
 
         <div className="p-5 bg-[#1B1F29] overflow-y-auto space-y-3">
-          <p className="text-xs text-slate-400">
-            Rare, Golden, and Void crates share global stock across all drivers and restock every 5 minutes.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <p>
+              Rare, Golden, and Void crates share global stock across all drivers and restock every 5 minutes. Star an item to get in-game &amp; desktop alerts when it restocks.
+            </p>
+            {starredPackages.length > 0 && notifPermission === 'denied' && (
+              <p className="text-[11px] text-amber-300">
+                Browser notifications are blocked in site settings (in-game popups still work).
+              </p>
+            )}
+          </div>
 
           {PACKAGE_ORDER.map((type) => {
             const item = PACKAGE_CATALOG[type];
@@ -110,6 +123,7 @@ export const PackageStoreModal: React.FC<PackageStoreModalProps> = ({
             const canAfford = cash >= item.price;
             const isBusy = buyingType === type;
             const canBuy = hasSpace && inStock && canAfford && buyingType === null;
+            const isStarred = starredPackages.includes(type);
 
             return (
               <div
@@ -117,7 +131,7 @@ export const PackageStoreModal: React.FC<PackageStoreModalProps> = ({
                 className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3.5 border transition-colors ${
                   inStock
                     ? 'bg-[#141720] border-[#2D3342]'
-                    : 'bg-[#12151C] border-[#232836] opacity-70'
+                    : 'bg-[#12151C] border-[#232836] opacity-75'
                 }`}
               >
                 <div className="flex items-center gap-3.5">
@@ -158,26 +172,56 @@ export const PackageStoreModal: React.FC<PackageStoreModalProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!canBuy}
-                  onClick={() => onBuyPackage(type)}
-                  className={`px-4 py-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                    canBuy
-                      ? 'bg-amber-500 hover:bg-amber-400 text-stone-950 cursor-pointer'
-                      : 'bg-[#262B38] text-slate-500 cursor-not-allowed'
-                  }`}
-                >
-                  {isBusy
-                    ? 'Buying...'
-                    : !hasSpace
-                    ? `${cargoCapacity}/${cargoCapacity} Max Packages`
-                    : !inStock
-                    ? 'Out of Stock'
-                    : !canAfford
-                    ? `Need ${formatMoney(item.price)}`
-                    : `Buy (${formatMoney(item.price)})`}
-                </button>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  {!item.alwaysInStock && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleStar(type)}
+                      aria-label={
+                        isStarred
+                          ? `Stop stock alerts for ${item.name}`
+                          : `Notify me when ${item.name} is in stock`
+                      }
+                      title={
+                        isStarred
+                          ? `Alerts ON for ${item.name} (click to disable)`
+                          : `Star ${item.name} for in-game & desktop stock alerts`
+                      }
+                      className={`p-2.5 border transition-colors shrink-0 cursor-pointer ${
+                        isStarred
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                          : 'border-[#2D3342] bg-[#111318] text-slate-400 hover:border-amber-400/70 hover:text-amber-300'
+                      }`}
+                    >
+                      <Star
+                        className={`w-4 h-4 ${
+                          isStarred ? 'fill-amber-400 text-amber-400' : ''
+                        }`}
+                      />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!canBuy}
+                    onClick={() => onBuyPackage(type)}
+                    className={`px-4 py-2.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                      canBuy
+                        ? 'bg-amber-500 hover:bg-amber-400 text-stone-950 cursor-pointer'
+                        : 'bg-[#262B38] text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {isBusy
+                      ? 'Buying...'
+                      : !hasSpace
+                      ? `${cargoCapacity}/${cargoCapacity} Max Packages`
+                      : !inStock
+                      ? 'Out of Stock'
+                      : !canAfford
+                      ? `Need ${formatMoney(item.price)}`
+                      : `Buy (${formatMoney(item.price)})`}
+                  </button>
+                </div>
               </div>
             );
           })}

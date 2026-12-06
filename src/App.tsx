@@ -23,9 +23,11 @@ import {
   Package,
   Snowflake,
   Sparkles,
+  Star,
   Sun,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { CargoDock } from './components/CargoDock';
 import { HighwayCanvas } from './components/HighwayCanvas';
@@ -78,6 +80,34 @@ import { soundEngine } from './utils/sound';
 
 const GLOBAL_STATE_COLLECTION = 'globalState';
 const SHOP_DOC_ID = 'shop';
+const STARRED_STORAGE_KEY = 'packagebound_starred_packages';
+
+type LimitedPackageType = 'rare' | 'golden' | 'void';
+
+interface StockAlertPopup {
+  id: string;
+  cycleId: number;
+  items: {
+    type: LimitedPackageType;
+    name: string;
+    stock: number;
+    accentColor: string;
+  }[];
+}
+
+function loadStarredPackages(): PackageType[] {
+  try {
+    const raw = localStorage.getItem(STARRED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t): t is PackageType => t === 'rare' || t === 'golden' || t === 'void'
+    );
+  } catch {
+    return [];
+  }
+}
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -128,6 +158,15 @@ export default function App() {
   const [buyingType, setBuyingType] = useState<PackageType | null>(null);
   const [muted, setMuted] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [starredPackages, setStarredPackages] = useState<PackageType[]>(loadStarredPackages);
+  const [notifPermission, setNotifPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
+  const [stockPopup, setStockPopup] = useState<StockAlertPopup | null>(null);
   const [latestLog, setLatestLog] = useState<GameLogEntry>({
     id: 'init-log',
     text: 'Chugging down the highway. Open the Package icon for global stock or Car icon for upgrades & chests.',
@@ -165,10 +204,73 @@ export default function App() {
   cargoRef.current = cargo;
   const lastActiveHeartbeatSaveRef = useRef<number>(Date.now());
   const restockingShopRef = useRef(false);
+  const starredPackagesRef = useRef<PackageType[]>(starredPackages);
+  starredPackagesRef.current = starredPackages;
+  const prevShopSyncRef = useRef<{
+    isSynced: boolean;
+    cycleId: number;
+    stock: GlobalShopStock;
+  }>({
+    isSynced: false,
+    cycleId: 0,
+    stock: { rare: 0, golden: 0, void: 0 },
+  });
+  const lastAlertedCycleRef = useRef<Partial<Record<LimitedPackageType, number>>>({});
 
   const pushLog = useCallback((text: string, tone: GameLogEntry['tone'] = 'info') => {
     setLatestLog({ id: `${Date.now()}-${Math.random()}`, text, tone });
   }, []);
+
+  const triggerStarredStockAlerts = useCallback(
+    (types: LimitedPackageType[], stock: GlobalShopStock, cycleId: number) => {
+      const items = types.map((type) => ({
+        type,
+        name: PACKAGE_CATALOG[type].name,
+        stock: stock[type],
+        accentColor: PACKAGE_CATALOG[type].accentColor,
+      }));
+      const summary = items.map((i) => `${i.name} (${i.stock} left)`).join(', ');
+
+      // In-game popup + in-game log + chime
+      setStockPopup({
+        id: `stock-alert-${cycleId}-${Date.now()}`,
+        cycleId,
+        items,
+      });
+      pushLog(`Starred Stock Alert: ${summary} is now in stock!`, 'good');
+      soundEngine.playChestReveal('Rare');
+
+      // Computer (browser/OS) desktop notification
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          const desktopNotif = new Notification('Packagebound — In Stock!', {
+            body: `${summary} available in the Global Package Shop!`,
+            tag: `packagebound-stock-${cycleId}`,
+          });
+          desktopNotif.onclick = () => {
+            window.focus();
+            setPackageStoreOpen(true);
+            setStockPopup(null);
+            desktopNotif.close();
+          };
+        } catch {
+          // Ignore browser restrictions on Notification constructor
+        }
+      }
+    },
+    [pushLog]
+  );
+
+  // Auto-dismiss in-game stock popup after 14s
+  useEffect(() => {
+    if (!stockPopup) return;
+    const t = window.setTimeout(() => setStockPopup(null), 14000);
+    return () => window.clearTimeout(t);
+  }, [stockPopup]);
 
   // Boot connection probe & auth observer
   useEffect(() => {
@@ -445,26 +547,46 @@ export default function App() {
           void: typeof stockRaw.void === 'number' ? stockRaw.void : 0,
         };
 
-        setGlobalShop((prev) => {
-          if (prev.isSynced && prev.cycleId !== cycleId) {
-            const highlights: string[] = [];
-            if (stock.rare > 0) highlights.push(`${stock.rare} Rare`);
-            if (stock.golden > 0) highlights.push(`${stock.golden} Golden`);
-            if (stock.void > 0) highlights.push(`${stock.void} VOID`);
-            pushLog(
-              highlights.length > 0
-                ? `Global Shop restocked: ${highlights.join(', ')}!`
-                : 'Global Shop restocked (Default packages available).',
-              highlights.length > 0 ? 'good' : 'info'
-            );
+        const prevSync = prevShopSyncRef.current;
+        const isRestock = prevSync.isSynced && prevSync.cycleId !== cycleId;
+        const isInitialSync = !prevSync.isSynced;
+        prevShopSyncRef.current = { isSynced: true, cycleId, stock };
+
+        if (isRestock) {
+          const highlights: string[] = [];
+          if (stock.rare > 0) highlights.push(`${stock.rare} Rare`);
+          if (stock.golden > 0) highlights.push(`${stock.golden} Golden`);
+          if (stock.void > 0) highlights.push(`${stock.void} VOID`);
+          pushLog(
+            highlights.length > 0
+              ? `Global Shop restocked: ${highlights.join(', ')}!`
+              : 'Global Shop restocked (Default packages available).',
+            highlights.length > 0 ? 'good' : 'info'
+          );
+        }
+
+        // Trigger in-game popup + computer notification for any starred items now in stock
+        const starred = starredPackagesRef.current.filter(
+          (t): t is LimitedPackageType => t === 'rare' || t === 'golden' || t === 'void'
+        );
+        if (starred.length > 0 && (isInitialSync || isRestock)) {
+          const alertTypes = starred.filter(
+            (type) => stock[type] > 0 && lastAlertedCycleRef.current[type] !== cycleId
+          );
+          if (alertTypes.length > 0) {
+            alertTypes.forEach((type) => {
+              lastAlertedCycleRef.current[type] = cycleId;
+            });
+            triggerStarredStockAlerts(alertTypes, stock, cycleId);
           }
-          return {
-            startedAtMs,
-            durationMs,
-            cycleId,
-            stock,
-            isSynced: true,
-          };
+        }
+
+        setGlobalShop({
+          startedAtMs,
+          durationMs,
+          cycleId,
+          stock,
+          isSynced: true,
         });
       },
       (error) => {
@@ -472,7 +594,7 @@ export default function App() {
       }
     );
     return unsubscribe;
-  }, [authReady, user, serverOffsetMs, restockGlobalShopIfNeeded, pushLog]);
+  }, [authReady, user, serverOffsetMs, restockGlobalShopIfNeeded, pushLog, triggerStarredStockAlerts]);
 
   // Game Heartbeat
   useEffect(() => {
@@ -892,6 +1014,46 @@ export default function App() {
     setMuted(!muted);
   };
 
+  const handleToggleStar = useCallback(
+    (type: PackageType) => {
+      if (type !== 'rare' && type !== 'golden' && type !== 'void') return;
+      const wasStarred = starredPackagesRef.current.includes(type);
+      const nextStarred = wasStarred
+        ? starredPackagesRef.current.filter((t) => t !== type)
+        : [...starredPackagesRef.current, type];
+
+      setStarredPackages(nextStarred);
+      try {
+        localStorage.setItem(STARRED_STORAGE_KEY, JSON.stringify(nextStarred));
+      } catch {
+        // Ignore storage errors
+      }
+
+      const itemName = PACKAGE_CATALOG[type].name;
+      if (!wasStarred) {
+        soundEngine.playLock(true);
+        pushLog(`Stock alert armed for ${itemName}!`, 'info');
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'default'
+        ) {
+          Notification.requestPermission()
+            .then((perm) => setNotifPermission(perm))
+            .catch(() => {});
+        }
+      } else {
+        soundEngine.playLock(false);
+        pushLog(`Removed stock alert for ${itemName}.`, 'info');
+      }
+    },
+    [pushLog]
+  );
+
+  const hasStarredInStock = starredPackages.some((t) =>
+    t === 'rare' || t === 'golden' || t === 'void' ? globalShop.stock[t] > 0 : false
+  );
+
   const weatherMeta = WEATHER_META[globalWeather.currentWeather];
   const restockRemainingMs = useMemo(() => {
     const refNow = nowTick + serverOffsetMs;
@@ -1016,12 +1178,21 @@ export default function App() {
             {/* Icon-only Package Store Button */}
             <button
               type="button"
-              onClick={() => setPackageStoreOpen(true)}
+              onClick={() => {
+                setPackageStoreOpen(true);
+                setStockPopup(null);
+              }}
               aria-label="Global Package Shop"
               title="Global Package Shop"
-              className="p-2 bg-amber-500 hover:bg-amber-400 text-stone-950 transition-colors shrink-0 cursor-pointer"
+              className="relative p-2 bg-amber-500 hover:bg-amber-400 text-stone-950 transition-colors shrink-0 cursor-pointer"
             >
               <Package className="w-4 h-4" />
+              {hasStarredInStock && (
+                <span
+                  aria-label="Starred package in stock"
+                  className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 border border-[#161922]"
+                />
+              )}
             </button>
 
             {/* Car Button to the right of Package Button */}
@@ -1117,6 +1288,57 @@ export default function App() {
         </div>
       </main>
 
+      {/* In-Game Starred Stock Alert Popup */}
+      {stockPopup && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-14 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] bg-[#161922] border-2 border-amber-400 shadow-2xl p-3.5"
+        >
+          <div className="flex items-start justify-between gap-2 mb-2">
+            <div className="flex items-center gap-2">
+              <Star className="w-4 h-4 fill-amber-400 text-amber-400 shrink-0" />
+              <span className="font-pixel text-xs text-amber-300">
+                Starred Stock Alert!
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStockPopup(null)}
+              aria-label="Dismiss stock popup"
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1 mb-3">
+            {stockPopup.items.map((item) => (
+              <div
+                key={item.type}
+                className="flex items-center justify-between text-xs bg-[#111318] border border-[#2D3342] px-2.5 py-1.5"
+              >
+                <span className="font-pixel" style={{ color: item.accentColor }}>
+                  {item.name}
+                </span>
+                <span className="font-mono-num text-emerald-400 font-bold">
+                  {item.stock} in stock
+                </span>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPackageStoreOpen(true);
+              setStockPopup(null);
+            }}
+            className="w-full py-1.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition-colors cursor-pointer"
+          >
+            Open Package Shop
+          </button>
+        </div>
+      )}
+
       {/* Global 5-Minute Package Shop Modal */}
       <PackageStoreModal
         open={packageStoreOpen}
@@ -1126,6 +1348,9 @@ export default function App() {
         shopState={globalShop}
         restockRemainingMs={restockRemainingMs}
         buyingType={buyingType}
+        starredPackages={starredPackages}
+        notifPermission={notifPermission}
+        onToggleStar={handleToggleStar}
         onClose={() => setPackageStoreOpen(false)}
         onBuyPackage={handleBuyPackage}
       />
