@@ -45,12 +45,14 @@ import {
   WEATHER_MUTATIONS,
   calculatePackageValue,
   formatMoney,
+  formatOfflineDuration,
   getRandomHouseDelayMs,
   getRandomWeatherDurationMs,
   perSecondChanceFromMinute,
   pickNextWeather,
   rollGlobalShopStock,
   rollWeatherMutationsForPackage,
+  simulateOfflineCargoMutations,
 } from './constants/gameData';
 import {
   OperationType,
@@ -165,6 +167,8 @@ export default function App() {
   cargoRef.current = cargo;
   const weatherRef = useRef<WeatherType>(globalWeather.currentWeather);
   weatherRef.current = globalWeather.currentWeather;
+  const weatherStartedAtRef = useRef<number>(globalWeather.startedAtMs);
+  weatherStartedAtRef.current = globalWeather.startedAtMs;
   const rotatingWeatherRef = useRef(false);
   const restockingShopRef = useRef(false);
 
@@ -225,6 +229,8 @@ export default function App() {
               : 'rusty';
           const loadedDelivered = typeof data.packagesDelivered === 'number' ? data.packagesDelivered : 0;
           const loadedEarned = typeof data.totalEarned === 'number' ? Math.round(data.totalEarned * 100) / 100 : 0;
+          const prevUpdatedAtMs =
+            data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : null;
 
           setOwnedVehicles(loadedOwnedVehicles);
           setVehicleId(loadedVehicle);
@@ -253,9 +259,59 @@ export default function App() {
           const tAfter = Date.now();
           const fresh = await getDoc(playerRef);
           const freshData = fresh.data() as PlayerSaveDoc | undefined;
+          let nowServerMs = Date.now();
           if (!cancelled && freshData?.updatedAt instanceof Timestamp) {
+            nowServerMs = freshData.updatedAt.toMillis();
             const clientMid = Math.round((tBefore + tAfter) / 2);
-            setServerOffsetMs(freshData.updatedAt.toMillis() - clientMid);
+            setServerOffsetMs(nowServerMs - clientMid);
+          }
+
+          // Offline mutation catch-up (packages can mutate while offline, and NEVER fall off while offline)
+          const offlineMs = prevUpdatedAtMs ? Math.max(0, nowServerMs - prevUpdatedAtMs) : 0;
+          if (!cancelled && offlineMs >= 10000 && loadedCargo.length > 0) {
+            let activeWeatherInfo: { currentWeather: WeatherType; startedAtMs: number } | undefined;
+            try {
+              const weatherSnap = await getDoc(doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID));
+              if (weatherSnap.exists()) {
+                const wData = weatherSnap.data();
+                const wStarted =
+                  wData.startedAt instanceof Timestamp
+                    ? wData.startedAt.toMillis()
+                    : nowServerMs - 60000;
+                activeWeatherInfo = {
+                  currentWeather: (wData.currentWeather as WeatherType) || 'sunny',
+                  startedAtMs: wStarted,
+                };
+              }
+            } catch {
+              // Fallback to simulated weather cycles if global weather doc isn't initialized yet
+            }
+
+            const offlineResult = simulateOfflineCargoMutations(
+              loadedCargo,
+              offlineMs,
+              activeWeatherInfo,
+              nowServerMs
+            );
+
+            if (!cancelled && offlineResult.gainedCount > 0) {
+              setCargo(offlineResult.updatedCargo);
+              await setDoc(playerRef, {
+                ...refreshedPayload,
+                cargo: offlineResult.updatedCargo,
+                updatedAt: serverTimestamp(),
+              });
+              soundEngine.playMutation();
+              pushLog(
+                `While offline (${formatOfflineDuration(offlineMs)}), cargo stacked: ${offlineResult.gainedLabels.join(', ')}!`,
+                'good'
+              );
+            } else if (!cancelled) {
+              pushLog(
+                `Back after ${formatOfflineDuration(offlineMs)} offline — all ${loadedCargo.length} packages safe on board.`,
+                'info'
+              );
+            }
           }
         } else {
           const initialPayload: PlayerSaveDoc = {
@@ -558,82 +614,107 @@ export default function App() {
         restockGlobalShopIfNeeded(user.uid);
       }
 
-      // Continuous per-second mutation & bump checks
+      // Continuous per-second mutation & bump checks (or offline/backgrounded catch-up without fall-off)
       const elapsedMs = now - lastRollAtRef.current;
       if (elapsedMs >= 1000) {
-        const dtSeconds = Math.min(5, elapsedMs / 1000);
         lastRollAtRef.current = now;
 
         const activeCargo = cargoRef.current;
         const currentW = weatherRef.current;
 
         if (activeCargo.length > 0) {
-          let anyMutated = false;
-          const newlyMutatedLabels: string[] = [];
-          let triggeredCutscene: MutationCutsceneEvent | null = null;
-
-          let updatedCargo = activeCargo.map((pkg) => {
-            const newMuts = rollWeatherMutationsForPackage(pkg, currentW, dtSeconds);
-            if (newMuts.length > 0) {
-              anyMutated = true;
-              newMuts.forEach((m) => {
-                newlyMutatedLabels.push(MUTATIONS[m].name);
-                if (m === 'struck' || m === 'voided' || m === 'starstruck') {
-                  triggeredCutscene = {
-                    id: `cs-${now}-${pkg.id}-${m}`,
-                    packageId: pkg.id,
-                    mutation: m,
-                  };
-                }
-              });
-              return {
-                ...pkg,
-                mutations: [...pkg.mutations, ...newMuts],
-              };
-            }
-            return pkg;
-          });
-
-          if (triggeredCutscene) {
-            const cs = triggeredCutscene as MutationCutsceneEvent;
-            setLastCutsceneEvent(cs);
-            if (cs.mutation === 'struck') soundEngine.playThunderStrike();
-            else if (cs.mutation === 'voided') soundEngine.playVoidCutscene();
-            else if (cs.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
-          } else if (anyMutated) {
-            soundEngine.playMutation();
-          }
-
-          if (anyMutated) {
-            const mutText = newlyMutatedLabels.join(', ');
-            setLastMutationEvent({
-              id: `mut-${now}`,
-              label: `${mutText.toUpperCase()}!`,
-            });
-            pushLog(`Cargo stacked mutation: ${mutText}!`, 'good');
-          }
-
-          // Vehicle bump drop risk (disabled under $10 so player cannot lose)
-          const fallDenom = VEHICLES[vehicleIdRef.current]?.fallDenominator || 10;
-          const fallChance = perSecondChanceFromMinute(fallDenom, dtSeconds);
-          if (
-            cashRef.current >= DEFAULT_PACKAGE_PRICE &&
-            updatedCargo.length > 0 &&
-            Math.random() < fallChance
-          ) {
-            const dropIdx = Math.floor(Math.random() * updatedCargo.length);
-            const dropped = updatedCargo[dropIdx];
-            updatedCargo = updatedCargo.filter((_, i) => i !== dropIdx);
-            soundEngine.playFallOff();
-            setLastFallEvent({ id: `fall-${now}` });
-            pushLog(
-              `A bump shook a package (${formatMoney(calculatePackageValue(dropped))}) off your truck!`,
-              'warn'
+          if (elapsedMs >= 15000) {
+            // Tab was backgrounded or device slept: grant mutations across elapsed time, never drop cargo
+            const offlineResult = simulateOfflineCargoMutations(
+              activeCargo,
+              elapsedMs,
+              {
+                currentWeather: currentW,
+                startedAtMs: weatherStartedAtRef.current,
+              },
+              estimatedNow
             );
-          }
+            if (offlineResult.gainedCount > 0) {
+              setCargo(offlineResult.updatedCargo);
+              soundEngine.playMutation();
+              setLastMutationEvent({
+                id: `mut-${now}`,
+                label: `${offlineResult.gainedLabels.join(', ').toUpperCase()}!`,
+              });
+              pushLog(
+                `While away (${formatOfflineDuration(elapsedMs)}), cargo stacked: ${offlineResult.gainedLabels.join(', ')}!`,
+                'good'
+              );
+            }
+          } else {
+            const dtSeconds = Math.min(5, elapsedMs / 1000);
+            let anyMutated = false;
+            const newlyMutatedLabels: string[] = [];
+            let triggeredCutscene: MutationCutsceneEvent | null = null;
 
-          if (anyMutated || updatedCargo.length !== activeCargo.length) {
-            setCargo(updatedCargo);
+            let updatedCargo = activeCargo.map((pkg) => {
+              const newMuts = rollWeatherMutationsForPackage(pkg, currentW, dtSeconds);
+              if (newMuts.length > 0) {
+                anyMutated = true;
+                newMuts.forEach((m) => {
+                  newlyMutatedLabels.push(MUTATIONS[m].name);
+                  if (m === 'struck' || m === 'voided' || m === 'starstruck') {
+                    triggeredCutscene = {
+                      id: `cs-${now}-${pkg.id}-${m}`,
+                      packageId: pkg.id,
+                      mutation: m,
+                    };
+                  }
+                });
+                return {
+                  ...pkg,
+                  mutations: [...pkg.mutations, ...newMuts],
+                };
+              }
+              return pkg;
+            });
+
+            if (triggeredCutscene) {
+              const cs = triggeredCutscene as MutationCutsceneEvent;
+              setLastCutsceneEvent(cs);
+              if (cs.mutation === 'struck') soundEngine.playThunderStrike();
+              else if (cs.mutation === 'voided') soundEngine.playVoidCutscene();
+              else if (cs.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
+            } else if (anyMutated) {
+              soundEngine.playMutation();
+            }
+
+            if (anyMutated) {
+              const mutText = newlyMutatedLabels.join(', ');
+              setLastMutationEvent({
+                id: `mut-${now}`,
+                label: `${mutText.toUpperCase()}!`,
+              });
+              pushLog(`Cargo stacked mutation: ${mutText}!`, 'good');
+            }
+
+            // Vehicle bump drop risk (active online driving only; disabled under $10 so player cannot lose)
+            const fallDenom = VEHICLES[vehicleIdRef.current]?.fallDenominator || 10;
+            const fallChance = perSecondChanceFromMinute(fallDenom, dtSeconds);
+            if (
+              cashRef.current >= DEFAULT_PACKAGE_PRICE &&
+              updatedCargo.length > 0 &&
+              Math.random() < fallChance
+            ) {
+              const dropIdx = Math.floor(Math.random() * updatedCargo.length);
+              const dropped = updatedCargo[dropIdx];
+              updatedCargo = updatedCargo.filter((_, i) => i !== dropIdx);
+              soundEngine.playFallOff();
+              setLastFallEvent({ id: `fall-${now}` });
+              pushLog(
+                `A bump shook a package (${formatMoney(calculatePackageValue(dropped))}) off your truck!`,
+                'warn'
+              );
+            }
+
+            if (anyMutated || updatedCargo.length !== activeCargo.length) {
+              setCargo(updatedCargo);
+            }
           }
         }
       }

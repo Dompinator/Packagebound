@@ -551,3 +551,89 @@ export function getRandomHouseDelayMs(vehicleId: VehicleId = 'rusty_pickup'): nu
     v.houseDelayMinMs + Math.random() * (v.houseDelayMaxMs - v.houseDelayMinMs)
   );
 }
+
+const MAX_OFFLINE_SIM_MS = 24 * 60 * 60 * 1000;
+
+export function formatOfflineDuration(ms: number): string {
+  const totalSec = Math.max(1, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+export function simulateOfflineCargoMutations(
+  cargo: CargoPackage[],
+  offlineMs: number,
+  currentGlobalWeather?: {
+    currentWeather: WeatherType;
+    startedAtMs: number;
+  },
+  referenceNowMs = Date.now()
+): {
+  updatedCargo: CargoPackage[];
+  gainedCount: number;
+  gainedLabels: string[];
+} {
+  if (cargo.length === 0 || offlineMs < 10000) {
+    return { updatedCargo: cargo, gainedCount: 0, gainedLabels: [] };
+  }
+
+  let remainingMs = Math.min(offlineMs, MAX_OFFLINE_SIM_MS);
+  const workingCargo = cargo.map((pkg) => ({
+    ...pkg,
+    mutations: [...pkg.mutations],
+  }));
+
+  const gainedLabelsSet = new Set<string>();
+  let gainedCount = 0;
+
+  if (currentGlobalWeather && remainingMs > 0) {
+    const activeWeatherElapsed = Math.max(
+      0,
+      referenceNowMs - currentGlobalWeather.startedAtMs
+    );
+    const tailMs = Math.min(remainingMs, activeWeatherElapsed, 180000);
+    if (tailMs >= 1000) {
+      const dtSec = tailMs / 1000;
+      for (const pkg of workingCargo) {
+        const added = rollWeatherMutationsForPackage(
+          pkg,
+          currentGlobalWeather.currentWeather,
+          dtSec
+        );
+        if (added.length > 0) {
+          pkg.mutations.push(...added);
+          gainedCount += added.length;
+          added.forEach((m) => gainedLabelsSet.add(MUTATIONS[m].name));
+        }
+      }
+      remainingMs -= tailMs;
+    }
+  }
+
+  let simWeather = pickNextWeather(currentGlobalWeather?.currentWeather);
+  while (remainingMs > 0) {
+    const segMs = Math.min(remainingMs, getRandomWeatherDurationMs());
+    const dtSec = segMs / 1000;
+    for (const pkg of workingCargo) {
+      const added = rollWeatherMutationsForPackage(pkg, simWeather, dtSec);
+      if (added.length > 0) {
+        pkg.mutations.push(...added);
+        gainedCount += added.length;
+        added.forEach((m) => gainedLabelsSet.add(MUTATIONS[m].name));
+      }
+    }
+    remainingMs -= segMs;
+    simWeather = pickNextWeather(simWeather);
+  }
+
+  return {
+    updatedCargo: workingCargo,
+    gainedCount,
+    gainedLabels: Array.from(gainedLabelsSet),
+  };
+}
+
