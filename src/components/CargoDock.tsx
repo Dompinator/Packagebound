@@ -41,7 +41,7 @@ export const CargoDock: React.FC<CargoDockProps> = ({
           </h2>
           <span className="hidden sm:inline text-slate-500">·</span>
           <span className="hidden sm:inline text-[11px] text-slate-400">
-            Right-click a box on the truck or below to lock it for mutations
+            Drag boxes on truck to reorder · Right-click to lock
           </span>
         </div>
 

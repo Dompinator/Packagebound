@@ -58,6 +58,16 @@ class RetroSoundEngine {
     }
   }
 
+  playPickup() {
+    this.playTone(340, 0.045, 'triangle', 0.05, 0);
+    this.playTone(510, 0.055, 'triangle', 0.045, 0.03);
+  }
+
+  playDrop() {
+    this.playTone(260, 0.05, 'triangle', 0.055, 0);
+    this.playTone(190, 0.06, 'sine', 0.05, 0.035);
+  }
+
   playMutation() {
     this.playTone(523.25, 0.08, 'triangle', 0.06, 0);
     this.playTone(659.25, 0.08, 'triangle', 0.06, 0.07);

@@ -1090,6 +1090,24 @@ export default function App() {
     );
   }, []);
 
+  const handleReorderCargo = useCallback((fromIndex: number, toIndex: number) => {
+    setCargo((prev) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length ||
+        fromIndex === toIndex
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
   const handleRoadsideJob = () => {
     if (cash >= DEFAULT_PACKAGE_PRICE || cargo.length > 0) return;
     setCash((c) => Math.round((c + 10) * 100) / 100);
@@ -1269,6 +1287,7 @@ export default function App() {
             weatherOpeningCutscene={null}
             lastFallEvent={null}
             onToggleLock={() => {}}
+            onReorderCargo={() => {}}
           />
         </div>
         <div className="relative z-10 max-w-md w-full bg-[#161922]/95 border-2 border-[#363E52] p-6 shadow-2xl">
@@ -1423,6 +1442,7 @@ export default function App() {
             weatherOpeningCutscene={weatherOpeningCutscene}
             lastFallEvent={lastFallEvent}
             onToggleLock={handleToggleLock}
+            onReorderCargo={handleReorderCargo}
           />
         </div>
 

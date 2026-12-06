@@ -17,6 +17,7 @@ import {
   WeatherType,
 } from '../types/game';
 import { drawPixelPackage, drawVehicle } from '../utils/pixelSprites';
+import { soundEngine } from '../utils/sound';
 
 const DEFAULT_INTERNAL_W = 320;
 const INTERNAL_H = 160;
@@ -45,6 +46,7 @@ interface HighwayCanvasProps {
     id: string;
   } | null;
   onToggleLock: (pkgId: string) => void;
+  onReorderCargo: (fromIndex: number, toIndex: number) => void;
 }
 
 interface Particle {
@@ -92,10 +94,24 @@ interface ActiveWeatherOpening {
 
 interface PackageHitbox {
   pkg: CargoPackage;
+  idx: number;
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+interface DragState {
+  pkgId: string;
+  originIdx: number;
+  targetIdx: number;
+  pointerX: number;
+  pointerY: number;
+  prevPointerX: number;
+  dangledX: number;
+  dangledY: number;
+  angle: number;
+  angVel: number;
 }
 
 function getTruckX(vehicleId: VehicleId, canvasW: number): number {
@@ -204,12 +220,14 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   weatherOpeningCutscene,
   lastFallEvent,
   onToggleLock,
+  onReorderCargo,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const internalWRef = useRef<number>(DEFAULT_INTERNAL_W);
   const hitboxesRef = useRef<PackageHitbox[]>([]);
   const [hoveredPkgId, setHoveredPkgId] = useState<string | null>(null);
+  const [isDraggingPkg, setIsDraggingPkg] = useState(false);
   const [tooltipPos, setTooltipPos] = useState<{
     x: number;
     y: number;
@@ -223,6 +241,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   const houseProgressRef = useRef<number | null>(houseIncomingProgress);
   const houseTypeRef = useRef<HouseType>(houseType);
   const hoveredPkgIdRef = useRef<string | null>(hoveredPkgId);
+  const onReorderCargoRef = useRef(onReorderCargo);
 
   weatherRef.current = weather;
   vehicleRef.current = vehicleId;
@@ -231,6 +250,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   houseProgressRef.current = houseIncomingProgress;
   houseTypeRef.current = houseType;
   hoveredPkgIdRef.current = hoveredPkgId;
+  onReorderCargoRef.current = onReorderCargo;
 
   const bannersRef = useRef<FloatingBanner[]>([]);
   const flyingParcelsRef = useRef<FlyingParcel[]>([]);
@@ -238,6 +258,9 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   const weatherOpeningRef = useRef<ActiveWeatherOpening | null>(null);
   const exhaustRef = useRef<Particle[]>([]);
   const weatherParticlesRef = useRef<Particle[]>(createWeatherParticles(weather));
+  const dragRef = useRef<DragState | null>(null);
+  const pkgVisualPosRef = useRef<Map<string, { rx: number; ry: number }>>(new Map());
+  const truckCoordRef = useRef<{ x: number; y: number }>({ x: 100, y: 104 });
 
   useEffect(() => {
     const container = containerRef.current;
@@ -738,6 +761,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       const bounceFreq = curVehicle === 'semi_truck' ? 0.18 : 0.28;
       const bounce = Math.sin(tick * bounceFreq) > 0.76 ? -1 : 0;
       const truckY = 104 + bounce;
+      truckCoordRef.current = { x: truckX, y: truckY };
 
       if (tick % 9 === 0) {
         exhaustRef.current.push({
@@ -771,18 +795,143 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         curVehicle
       );
 
-      // Draw cargo packages & track coordinates for cutscenes
+      // Draw cargo packages with smooth slot transitions & dangling drag physics
       const maxSlots = VEHICLES[curVehicle]?.capacity || 3;
+      const visibleCargo = curCargo.slice(0, maxSlots);
+      const visibleIds = new Set(visibleCargo.map((p) => p.id));
+      for (const existingId of Array.from(pkgVisualPosRef.current.keys())) {
+        if (!visibleIds.has(existingId)) {
+          pkgVisualPosRef.current.delete(existingId);
+        }
+      }
+
       const pkgCoordMap = new Map<string, { px: number; py: number }>();
       const nextHitboxes: PackageHitbox[] = [];
 
-      curCargo.slice(0, maxSlots).forEach((pkg, idx) => {
-        const { px, py } = getPackageSlotCoord(curVehicle, truckX, truckY, idx);
-        const isHovered = curHoveredId === pkg.id;
-        drawPixelPackage(ctx, pkg, px, py, tick, isHovered);
-        pkgCoordMap.set(pkg.id, { px, py });
-        nextHitboxes.push({ pkg, x: px, y: py - 3, w: 17, h: 17 });
+      let activeDrag = dragRef.current;
+      if (activeDrag) {
+        const liveOrigIdx = visibleCargo.findIndex((p) => p.id === activeDrag!.pkgId);
+        if (liveOrigIdx < 0) {
+          dragRef.current = null;
+          activeDrag = null;
+          setIsDraggingPkg(false);
+        } else {
+          activeDrag.originIdx = liveOrigIdx;
+          // Find nearest occupied slot on truck bed to pointer
+          let bestIdx = liveOrigIdx;
+          let bestDist = Infinity;
+          for (let i = 0; i < visibleCargo.length; i++) {
+            const { px, py } = getPackageSlotCoord(curVehicle, truckX, truckY, i);
+            const dx = activeDrag.pointerX - (px + 8);
+            const dy = activeDrag.pointerY - (py + 6);
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestDist) {
+              bestDist = d2;
+              bestIdx = i;
+            }
+          }
+          activeDrag.targetIdx = bestIdx;
+
+          // Draw subtle glowing drop slot target on the flatbed
+          const dropCoord = getPackageSlotCoord(curVehicle, truckX, truckY, bestIdx);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 2]);
+          ctx.strokeRect(
+            Math.round(dropCoord.px) - 1,
+            Math.round(dropCoord.py) - 1,
+            18,
+            15
+          );
+          ctx.restore();
+        }
+      }
+
+      // Draw all non-dragged packages smoothly sliding into their live preview slots
+      visibleCargo.forEach((pkg, idx) => {
+        if (activeDrag && pkg.id === activeDrag.pkgId) return;
+
+        let visualIdx = idx;
+        if (activeDrag) {
+          if (activeDrag.targetIdx > activeDrag.originIdx) {
+            if (idx > activeDrag.originIdx && idx <= activeDrag.targetIdx) {
+              visualIdx = idx - 1;
+            }
+          } else if (activeDrag.targetIdx < activeDrag.originIdx) {
+            if (idx >= activeDrag.targetIdx && idx < activeDrag.originIdx) {
+              visualIdx = idx + 1;
+            }
+          }
+        }
+
+        const goalCoord = getPackageSlotCoord(curVehicle, truckX, truckY, visualIdx);
+        const goalRx = goalCoord.px - truckX;
+        const goalRy = goalCoord.py - truckY;
+
+        let vis = pkgVisualPosRef.current.get(pkg.id);
+        if (!vis) {
+          vis = { rx: goalRx, ry: goalRy };
+          pkgVisualPosRef.current.set(pkg.id, vis);
+        } else {
+          vis.rx += (goalRx - vis.rx) * 0.25;
+          vis.ry += (goalRy - vis.ry) * 0.25;
+          if (Math.abs(goalRx - vis.rx) < 0.15) vis.rx = goalRx;
+          if (Math.abs(goalRy - vis.ry) < 0.15) vis.ry = goalRy;
+        }
+
+        const drawPx = truckX + vis.rx;
+        const drawPy = truckY + vis.ry;
+        const isHovered = !activeDrag && curHoveredId === pkg.id;
+        drawPixelPackage(ctx, pkg, drawPx, drawPy, tick, isHovered);
+        pkgCoordMap.set(pkg.id, { px: drawPx, py: drawPy });
+        nextHitboxes.push({ pkg, idx, x: drawPx, y: drawPy - 3, w: 17, h: 17 });
       });
+
+      // Draw actively dragged package last, dangling smoothly from cursor with pendulum physics
+      if (activeDrag) {
+        const draggedPkg = visibleCargo[activeDrag.originIdx];
+        if (draggedPkg) {
+          const deltaCursorX = activeDrag.pointerX - activeDrag.prevPointerX;
+          activeDrag.prevPointerX = activeDrag.pointerX;
+
+          const stiffness = 0.085;
+          const damping = 0.84;
+          const windSway = Math.sin(tick * 0.09) * 0.012;
+          const angularAccel =
+            -stiffness * activeDrag.angle - deltaCursorX * 0.042 + windSway;
+          activeDrag.angVel = (activeDrag.angVel + angularAccel) * damping;
+          activeDrag.angle = Math.max(
+            -0.68,
+            Math.min(0.68, activeDrag.angle + activeDrag.angVel)
+          );
+
+          const targetGripX = activeDrag.pointerX;
+          const targetGripY = activeDrag.pointerY + 1;
+          activeDrag.dangledX += (targetGripX - activeDrag.dangledX) * 0.38;
+          activeDrag.dangledY += (targetGripY - activeDrag.dangledY) * 0.38;
+
+          ctx.save();
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+          ctx.fillRect(
+            Math.round(activeDrag.dangledX - 7),
+            Math.round(activeDrag.dangledY + 13),
+            14,
+            2
+          );
+          ctx.translate(activeDrag.dangledX, activeDrag.dangledY);
+          ctx.rotate(activeDrag.angle);
+          ctx.scale(1.08, 1.08);
+          drawPixelPackage(ctx, draggedPkg, -8, -2, tick, true);
+          ctx.restore();
+
+          pkgCoordMap.set(draggedPkg.id, {
+            px: activeDrag.dangledX - 8,
+            py: activeDrag.dangledY - 2,
+          });
+        }
+      }
+
       hitboxesRef.current = nextHitboxes;
 
       // 8. Flying delivered parcel arc
@@ -1257,29 +1406,108 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     return () => cancelAnimationFrame(animId);
   }, []);
 
-  const findHoveredPackage = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const clientToInternal = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const cx = ((e.clientX - rect.left) / rect.width) * internalWRef.current;
-    const cy = ((e.clientY - rect.top) / rect.height) * INTERNAL_H;
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      cx: ((clientX - rect.left) / rect.width) * internalWRef.current,
+      cy: ((clientY - rect.top) / rect.height) * INTERNAL_H,
+      screenX: clientX - rect.left,
+      screenY: clientY - rect.top,
+      containerW: rect.width,
+    };
+  };
 
+  const findHoveredPackage = (clientX: number, clientY: number) => {
+    const pos = clientToInternal(clientX, clientY);
+    if (!pos) return null;
     for (let i = hitboxesRef.current.length - 1; i >= 0; i--) {
       const box = hitboxesRef.current[i];
-      if (cx >= box.x && cx <= box.x + box.w && cy >= box.y && cy <= box.y + box.h) {
+      if (
+        pos.cx >= box.x &&
+        pos.cx <= box.x + box.w &&
+        pos.cy >= box.y &&
+        pos.cy <= box.y + box.h
+      ) {
         return {
           pkg: box.pkg,
-          screenX: e.clientX - rect.left,
-          screenY: e.clientY - rect.top,
-          containerW: rect.width,
+          idx: box.idx,
+          box,
+          ...pos,
         };
       }
     }
     return null;
   };
 
+  useEffect(() => {
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const pos = clientToInternal(e.clientX, e.clientY);
+      if (!pos) return;
+      drag.pointerX = pos.cx;
+      drag.pointerY = pos.cy;
+    };
+
+    const handleWindowPointerUp = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const truck = truckCoordRef.current;
+      pkgVisualPosRef.current.set(drag.pkgId, {
+        rx: drag.dangledX - 8 - truck.x,
+        ry: drag.dangledY - 2 - truck.y,
+      });
+
+      const fromIdx = drag.originIdx;
+      const toIdx = drag.targetIdx;
+      dragRef.current = null;
+      setIsDraggingPkg(false);
+
+      if (fromIdx !== toIdx) {
+        onReorderCargoRef.current(fromIdx, toIdx);
+      }
+      soundEngine.playDrop();
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, []);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const hit = findHoveredPackage(e.clientX, e.clientY);
+    if (!hit) return;
+
+    dragRef.current = {
+      pkgId: hit.pkg.id,
+      originIdx: hit.idx,
+      targetIdx: hit.idx,
+      pointerX: hit.cx,
+      pointerY: hit.cy,
+      prevPointerX: hit.cx,
+      dangledX: hit.box.x + 8,
+      dangledY: hit.box.y + 5,
+      angle: 0,
+      angVel: 0,
+    };
+    setIsDraggingPkg(true);
+    setHoveredPkgId(null);
+    setTooltipPos(null);
+    soundEngine.playPickup();
+  };
+
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const hit = findHoveredPackage(e);
+    if (dragRef.current) return;
+    const hit = findHoveredPackage(e.clientX, e.clientY);
     if (hit) {
       setHoveredPkgId(hit.pkg.id);
       setTooltipPos({
@@ -1295,7 +1523,8 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    const hit = findHoveredPackage(e);
+    if (dragRef.current) return;
+    const hit = findHoveredPackage(e.clientX, e.clientY);
     if (hit) {
       onToggleLock(hit.pkg.id);
       bannersRef.current.push({
@@ -1310,7 +1539,9 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
     }
   };
 
-  const hoveredPkg = cargo.find((p) => p.id === hoveredPkgId) || null;
+  const hoveredPkg = !isDraggingPkg
+    ? cargo.find((p) => p.id === hoveredPkgId) || null
+    : null;
   const hoveredCatalog = hoveredPkg
     ? PACKAGE_CATALOG[hoveredPkg.type] || PACKAGE_CATALOG.default
     : null;
@@ -1324,14 +1555,19 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
         ref={canvasRef}
         width={DEFAULT_INTERNAL_W}
         height={INTERNAL_H}
+        onPointerDown={handlePointerDown}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => {
           setHoveredPkgId(null);
           setTooltipPos(null);
         }}
         onContextMenu={handleContextMenu}
-        className={`w-full h-full block pixelated ${
-          hoveredPkg ? 'cursor-pointer' : 'cursor-default'
+        className={`w-full h-full block pixelated touch-none ${
+          isDraggingPkg
+            ? 'cursor-grabbing'
+            : hoveredPkg
+            ? 'cursor-grab'
+            : 'cursor-default'
         }`}
       />
 
@@ -1356,8 +1592,8 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           </div>
           <div className="text-[11px] font-medium text-amber-200/90">
             {hoveredPkg.locked
-              ? 'Locked · Right-click to Unlock'
-              : 'Unlocked · Right-click to Lock'}
+              ? 'Locked · Hold Left-click to Drag · Right-click Unlock'
+              : 'Hold Left-click to Drag · Right-click Lock'}
           </div>
         </div>
       )}
