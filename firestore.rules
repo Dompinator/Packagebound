@@ -1,0 +1,235 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidGlobalWeather(data) {
+      return data.keys().hasAll(['currentWeather', 'startedAt', 'durationMs', 'cycleId', 'updatedBy'])
+        && data.keys().hasOnly(['currentWeather', 'startedAt', 'durationMs', 'cycleId', 'updatedBy'])
+        && data.currentWeather is string
+        && data.currentWeather.size() <= 16
+        && data.currentWeather in ['rainy', 'sunny', 'snowy', 'thunder', 'galactic']
+        && data.startedAt is timestamp
+        && data.durationMs is int
+        && data.durationMs >= 60000
+        && data.durationMs <= 180000
+        && data.cycleId is int
+        && data.cycleId >= 1
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidShopStock(stock) {
+      return stock is map
+        && stock.keys().hasAll(['rare', 'golden', 'void'])
+        && stock.keys().hasOnly(['rare', 'golden', 'void'])
+        && stock.rare is int && stock.rare >= 0 && stock.rare <= 10
+        && stock.golden is int && stock.golden >= 0 && stock.golden <= 10
+        && stock.void is int && stock.void >= 0 && stock.void <= 10;
+    }
+
+    function isValidGlobalShop(data) {
+      return data.keys().hasAll(['startedAt', 'durationMs', 'cycleId', 'stock', 'updatedBy'])
+        && data.keys().hasOnly(['startedAt', 'durationMs', 'cycleId', 'stock', 'updatedBy'])
+        && data.startedAt is timestamp
+        && data.durationMs is int
+        && data.durationMs == 300000
+        && data.cycleId is int
+        && data.cycleId >= 1
+        && isValidShopStock(data.stock)
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function isShopPurchaseAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedBy'])
+        && incoming().startedAt == existing().startedAt
+        && incoming().durationMs == existing().durationMs
+        && incoming().cycleId == existing().cycleId
+        && incoming().stock.rare <= existing().stock.rare
+        && incoming().stock.golden <= existing().stock.golden
+        && incoming().stock.void <= existing().stock.void
+        && (incoming().stock.rare + incoming().stock.golden + incoming().stock.void)
+          == (existing().stock.rare + existing().stock.golden + existing().stock.void) - 1;
+    }
+
+    function isShopRestockAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['startedAt', 'durationMs', 'cycleId', 'stock', 'updatedBy'])
+        && incoming().startedAt == request.time
+        && incoming().cycleId == existing().cycleId + 1
+        && request.time.toMillis() >= existing().startedAt.toMillis() + existing().durationMs;
+    }
+
+    function isValidVehicleId(v) {
+      return v is string && v.size() >= 1 && v.size() <= 32 && v in ['rusty_pickup', 'better_pickup', 'semi_truck'];
+    }
+
+    function isValidSkinId(skin) {
+      return skin is string
+        && skin.size() >= 1
+        && skin.size() <= 24
+        && skin in [
+          'rusty',
+          'metal',
+          'steel',
+          'grass',
+          'rock',
+          'bubble_gum',
+          'cobalt',
+          'hypnotic',
+          'titanium',
+          'burning',
+          'platinum'
+        ];
+    }
+
+    function isValidCargoPackage(pkg) {
+      return pkg is map
+        && pkg.keys().hasAll(['id', 'type', 'basePrice', 'locked', 'mutations'])
+        && pkg.keys().hasOnly(['id', 'type', 'basePrice', 'locked', 'mutations'])
+        && pkg.id is string && pkg.id.size() >= 1 && pkg.id.size() <= 64
+        && pkg.type is string && pkg.type.size() <= 32 && pkg.type in ['default', 'rare', 'golden', 'void']
+        && pkg.basePrice is number && pkg.basePrice >= 1 && pkg.basePrice <= 10000
+        && pkg.locked is bool
+        && pkg.mutations is list && pkg.mutations.size() <= 12
+        && (pkg.mutations.size() == 0 || (pkg.mutations[0] is string && pkg.mutations[0].size() <= 24));
+    }
+
+    function isValidPlayerSave(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'cash',
+          'vehicleId',
+          'ownedVehicles',
+          'equippedSkin',
+          'unlockedSkins',
+          'packagesDelivered',
+          'totalEarned',
+          'cargo',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'cash',
+          'vehicleId',
+          'ownedVehicles',
+          'equippedSkin',
+          'unlockedSkins',
+          'packagesDelivered',
+          'totalEarned',
+          'cargo',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.cash is number && data.cash >= 0 && data.cash <= 1000000000
+        && isValidVehicleId(data.vehicleId)
+        && data.ownedVehicles is list
+        && data.ownedVehicles.size() >= 1
+        && data.ownedVehicles.size() <= 10
+        && isValidVehicleId(data.ownedVehicles[0])
+        && isValidSkinId(data.equippedSkin)
+        && data.unlockedSkins is list
+        && data.unlockedSkins.size() >= 1
+        && data.unlockedSkins.size() <= 32
+        && isValidSkinId(data.unlockedSkins[0])
+        && data.packagesDelivered is int && data.packagesDelivered >= 0
+        && data.totalEarned is number && data.totalEarned >= 0
+        && data.cargo is list && data.cargo.size() <= 12
+        && (data.cargo.size() == 0 || isValidCargoPackage(data.cargo[0]))
+        && data.updatedAt is timestamp;
+    }
+
+    // Global synchronized highway weather & 5-min shop stock singletons
+    match /globalState/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && docId in ['weather', 'shop'];
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && (
+          (docId == 'weather' && isValidGlobalWeather(incoming()) && incoming().startedAt == request.time && incoming().cycleId == 1)
+          ||
+          (docId == 'shop' && isValidGlobalShop(incoming()) && incoming().startedAt == request.time && incoming().cycleId == 1)
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(docId)
+        && (
+          (
+            docId == 'weather'
+            && isValidGlobalWeather(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentWeather', 'startedAt', 'durationMs', 'cycleId', 'updatedBy'])
+            && incoming().startedAt == request.time
+            && incoming().cycleId == existing().cycleId + 1
+            && request.time.toMillis() >= existing().startedAt.toMillis() + existing().durationMs
+          )
+          ||
+          (
+            docId == 'shop'
+            && isValidGlobalShop(incoming())
+            && (isShopPurchaseAction() || isShopRestockAction())
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Per-player persistent truck, skins & cargo state (strictly isolated to owner)
+    match /players/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPlayerSave(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'cash',
+          'vehicleId',
+          'ownedVehicles',
+          'equippedSkin',
+          'unlockedSkins',
+          'packagesDelivered',
+          'totalEarned',
+          'cargo',
+          'updatedAt'
+        ])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Boot connectivity check
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+  }
+}

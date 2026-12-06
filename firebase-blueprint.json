@@ -1,0 +1,177 @@
+{
+  "entities": {
+    "GlobalWeather": {
+      "title": "GlobalWeather",
+      "description": "Global synchronized highway weather state shared across all players.",
+      "type": "object",
+      "properties": {
+        "currentWeather": {
+          "type": "string",
+          "enum": ["rainy", "sunny", "snowy", "thunder", "galactic"],
+          "maxLength": 16,
+          "description": "Current active weather condition on the highway"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this weather cycle started"
+        },
+        "durationMs": {
+          "type": "number",
+          "description": "Duration of the weather event in milliseconds (60000 to 180000)"
+        },
+        "cycleId": {
+          "type": "number",
+          "description": "Monotonically incrementing weather cycle counter"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified user whose transaction rotated the weather"
+        }
+      },
+      "required": ["currentWeather", "startedAt", "durationMs", "cycleId", "updatedBy"]
+    },
+    "GlobalShop": {
+      "title": "GlobalShop",
+      "description": "Global 5-minute restocking package shop inventory shared across all players.",
+      "type": "object",
+      "properties": {
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this 5-minute shop cycle started"
+        },
+        "durationMs": {
+          "type": "number",
+          "description": "Restock cycle duration in milliseconds (300000)"
+        },
+        "cycleId": {
+          "type": "number",
+          "description": "Monotonically incrementing shop restock counter"
+        },
+        "stock": {
+          "type": "object",
+          "description": "Remaining global stock counts for rare, golden, and void packages"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified user who last purchased or restocked"
+        }
+      },
+      "required": ["startedAt", "durationMs", "cycleId", "stock", "updatedBy"]
+    },
+    "PlayerSave": {
+      "title": "PlayerSave",
+      "description": "Per-player highway progress, cash, vehicles, skins, and cargo packages.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID owning this save file"
+        },
+        "cash": {
+          "type": "number",
+          "description": "Current player cash balance in USD"
+        },
+        "vehicleId": {
+          "type": "string",
+          "enum": ["rusty_pickup", "better_pickup", "semi_truck"],
+          "maxLength": 32,
+          "description": "Currently equipped vehicle identifier"
+        },
+        "ownedVehicles": {
+          "type": "array",
+          "description": "List of owned vehicle IDs"
+        },
+        "equippedSkin": {
+          "type": "string",
+          "enum": [
+            "rusty",
+            "metal",
+            "steel",
+            "grass",
+            "rock",
+            "bubble_gum",
+            "cobalt",
+            "hypnotic",
+            "titanium",
+            "burning",
+            "platinum"
+          ],
+          "maxLength": 24,
+          "description": "Currently equipped universal vehicle skin"
+        },
+        "unlockedSkins": {
+          "type": "array",
+          "description": "List of unlocked skin IDs earned from chests"
+        },
+        "packagesDelivered": {
+          "type": "number",
+          "description": "Total number of packages delivered to roadside houses"
+        },
+        "totalEarned": {
+          "type": "number",
+          "description": "Total cumulative cash earned from deliveries"
+        },
+        "cargo": {
+          "type": "array",
+          "description": "Current packages loaded in the truck bed (max 12)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest save"
+        }
+      },
+      "required": [
+        "ownerId",
+        "cash",
+        "vehicleId",
+        "ownedVehicles",
+        "equippedSkin",
+        "unlockedSkins",
+        "packagesDelivered",
+        "totalEarned",
+        "cargo",
+        "updatedAt"
+      ]
+    },
+    "ConnectionTest": {
+      "title": "ConnectionTest",
+      "description": "Startup Firestore connectivity probe document.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "maxLength": 32
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/globalState/{docId}": {
+      "schema": {
+        "$ref": "#/entities/GlobalWeather"
+      },
+      "description": "Global singleton documents for /globalState/weather and /globalState/shop"
+    },
+    "/players/{userId}": {
+      "schema": {
+        "$ref": "#/entities/PlayerSave"
+      },
+      "description": "Private player save document keyed by Firebase Auth UID"
+    },
+    "/test/{docId}": {
+      "schema": {
+        "$ref": "#/entities/ConnectionTest"
+      },
+      "description": "Connectivity check document at /test/connection"
+    }
+  }
+}

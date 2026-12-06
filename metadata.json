@@ -1,0 +1,6 @@
+{
+  "name": "Rust & Haul",
+  "description": "A 2D pixel-art highway trucking game with global synchronized weather, cargo package mutations, and roadside house deliveries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

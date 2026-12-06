@@ -1,0 +1,1160 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  Timestamp,
+  doc,
+  getDoc,
+  onSnapshot,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+} from 'firebase/firestore';
+import {
+  Car,
+  CloudLightning,
+  CloudRain,
+  LogIn,
+  LogOut,
+  Package,
+  Snowflake,
+  Sparkles,
+  Sun,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { CargoDock } from './components/CargoDock';
+import { HighwayCanvas } from './components/HighwayCanvas';
+import { PackageStoreModal } from './components/PackageStoreModal';
+import { VehiclesModal } from './components/VehiclesModal';
+import {
+  COMMON_CHEST_PRICE,
+  DEFAULT_PACKAGE_PRICE,
+  DUPLICATE_SKIN_REFUND,
+  MUTATIONS,
+  PACKAGE_CATALOG,
+  SHOP_RESTOCK_MS,
+  SKINS,
+  STARTING_CASH,
+  VEHICLES,
+  WEATHER_META,
+  WEATHER_MUTATIONS,
+  calculatePackageValue,
+  formatMoney,
+  getRandomHouseDelayMs,
+  getRandomWeatherDurationMs,
+  perSecondChanceFromMinute,
+  pickNextWeather,
+  rollGlobalShopStock,
+  rollWeatherMutationsForPackage,
+} from './constants/gameData';
+import {
+  OperationType,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  testConnection,
+} from './firebase';
+import {
+  CargoPackage,
+  GameLogEntry,
+  GlobalShopState,
+  GlobalShopStock,
+  GlobalWeatherState,
+  MutationCutsceneEvent,
+  PackageType,
+  PlayerSaveDoc,
+  SkinId,
+  VehicleId,
+  WeatherType,
+} from './types/game';
+import { soundEngine } from './utils/sound';
+
+const GLOBAL_STATE_COLLECTION = 'globalState';
+const WEATHER_DOC_ID = 'weather';
+const SHOP_DOC_ID = 'shop';
+
+function formatCountdown(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [saveLoaded, setSaveLoaded] = useState(false);
+
+  // Global Weather & Global 5-Minute Shop State
+  const [globalWeather, setGlobalWeather] = useState<GlobalWeatherState>({
+    currentWeather: 'sunny',
+    startedAtMs: Date.now(),
+    durationMs: 120000,
+    cycleId: 1,
+    updatedBy: '',
+    isSynced: false,
+  });
+
+  const [globalShop, setGlobalShop] = useState<GlobalShopState>({
+    startedAtMs: Date.now(),
+    durationMs: SHOP_RESTOCK_MS,
+    cycleId: 1,
+    stock: { rare: 0, golden: 0, void: 0 },
+    isSynced: false,
+  });
+
+  // Player Gameplay State
+  const [cash, setCash] = useState<number>(STARTING_CASH);
+  const [vehicleId, setVehicleId] = useState<VehicleId>('rusty_pickup');
+  const [ownedVehicles, setOwnedVehicles] = useState<VehicleId[]>(['rusty_pickup']);
+  const [cargo, setCargo] = useState<CargoPackage[]>([]);
+  const [equippedSkin, setEquippedSkin] = useState<SkinId>('rusty');
+  const [unlockedSkins, setUnlockedSkins] = useState<SkinId[]>(['rusty']);
+  const [packagesDelivered, setPackagesDelivered] = useState<number>(0);
+  const [totalEarned, setTotalEarned] = useState<number>(0);
+
+  // UI & Event State
+  const [packageStoreOpen, setPackageStoreOpen] = useState(false);
+  const [vehiclesModalOpen, setVehiclesModalOpen] = useState(false);
+  const [buyingType, setBuyingType] = useState<PackageType | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [latestLog, setLatestLog] = useState<GameLogEntry>({
+    id: 'init-log',
+    text: 'Chugging down the highway. Open the Package icon for global stock or Car icon for upgrades & chests.',
+    tone: 'info',
+  });
+
+  // House & Continuous Mutation Refs
+  const [houseProgress, setHouseProgress] = useState<number | null>(null);
+  const lastRollAtRef = useRef<number>(Date.now());
+  const nextHouseAtRef = useRef<number>(Date.now() + getRandomHouseDelayMs('rusty_pickup'));
+  const houseProgressRef = useRef<number | null>(null);
+  const houseDeliveredRef = useRef(false);
+
+  // Canvas Event Triggers
+  const [lastDeliveredEvent, setLastDeliveredEvent] = useState<{
+    id: string;
+    payout: number;
+    packageId: string;
+    mutationsCount: number;
+  } | null>(null);
+  const [lastMutationEvent, setLastMutationEvent] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const [lastCutsceneEvent, setLastCutsceneEvent] =
+    useState<MutationCutsceneEvent | null>(null);
+  const [lastFallEvent, setLastFallEvent] = useState<{ id: string } | null>(null);
+
+  // Live Refs
+  const cashRef = useRef(cash);
+  cashRef.current = cash;
+  const vehicleIdRef = useRef(vehicleId);
+  vehicleIdRef.current = vehicleId;
+  const cargoRef = useRef(cargo);
+  cargoRef.current = cargo;
+  const weatherRef = useRef<WeatherType>(globalWeather.currentWeather);
+  weatherRef.current = globalWeather.currentWeather;
+  const rotatingWeatherRef = useRef(false);
+  const restockingShopRef = useRef(false);
+
+  const pushLog = useCallback((text: string, tone: GameLogEntry['tone'] = 'info') => {
+    setLatestLog({ id: `${Date.now()}-${Math.random()}`, text, tone });
+  }, []);
+
+  // Boot connection probe & auth observer
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setSaveLoaded(false);
+        setPackageStoreOpen(false);
+        setVehiclesModalOpen(false);
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Load player save on sign-in
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    let cancelled = false;
+    const playerRef = doc(db, 'players', user.uid);
+
+    const loadOrInitPlayer = async () => {
+      try {
+        const snap = await getDoc(playerRef);
+        if (cancelled) return;
+
+        if (snap.exists()) {
+          const data = snap.data() as Partial<PlayerSaveDoc>;
+          const loadedOwnedVehicles: VehicleId[] = Array.isArray(data.ownedVehicles)
+            ? (data.ownedVehicles.filter((v) => v in VEHICLES) as VehicleId[])
+            : [];
+          if (!loadedOwnedVehicles.includes('rusty_pickup')) {
+            loadedOwnedVehicles.unshift('rusty_pickup');
+          }
+          const loadedVehicle: VehicleId =
+            data.vehicleId && data.vehicleId in VEHICLES && loadedOwnedVehicles.includes(data.vehicleId)
+              ? data.vehicleId
+              : 'rusty_pickup';
+
+          const cap = VEHICLES[loadedVehicle].capacity;
+          const loadedCash = typeof data.cash === 'number' ? Math.round(data.cash * 100) / 100 : STARTING_CASH;
+          const loadedCargo = Array.isArray(data.cargo) ? data.cargo.slice(0, cap) : [];
+          const savedUnlocked = Array.isArray(data.unlockedSkins)
+            ? (data.unlockedSkins.filter((s) => s in SKINS) as SkinId[])
+            : [];
+          if (!savedUnlocked.includes('rusty')) savedUnlocked.unshift('rusty');
+          const savedEquipped =
+            data.equippedSkin && data.equippedSkin in SKINS && savedUnlocked.includes(data.equippedSkin)
+              ? data.equippedSkin
+              : 'rusty';
+          const loadedDelivered = typeof data.packagesDelivered === 'number' ? data.packagesDelivered : 0;
+          const loadedEarned = typeof data.totalEarned === 'number' ? Math.round(data.totalEarned * 100) / 100 : 0;
+
+          setOwnedVehicles(loadedOwnedVehicles);
+          setVehicleId(loadedVehicle);
+          setCash(loadedCash);
+          setCargo(loadedCargo);
+          setUnlockedSkins(savedUnlocked);
+          setEquippedSkin(savedEquipped);
+          setPackagesDelivered(loadedDelivered);
+          setTotalEarned(loadedEarned);
+
+          // Touch updatedAt with fresh serverTimestamp so serverOffsetMs reflects true live clock offset, never stale session age
+          const refreshedPayload: PlayerSaveDoc = {
+            ownerId: user.uid,
+            cash: loadedCash,
+            vehicleId: loadedVehicle,
+            ownedVehicles: loadedOwnedVehicles,
+            equippedSkin: savedEquipped,
+            unlockedSkins: savedUnlocked,
+            packagesDelivered: loadedDelivered,
+            totalEarned: loadedEarned,
+            cargo: loadedCargo,
+            updatedAt: serverTimestamp(),
+          };
+          const tBefore = Date.now();
+          await setDoc(playerRef, refreshedPayload);
+          const tAfter = Date.now();
+          const fresh = await getDoc(playerRef);
+          const freshData = fresh.data() as PlayerSaveDoc | undefined;
+          if (!cancelled && freshData?.updatedAt instanceof Timestamp) {
+            const clientMid = Math.round((tBefore + tAfter) / 2);
+            setServerOffsetMs(freshData.updatedAt.toMillis() - clientMid);
+          }
+        } else {
+          const initialPayload: PlayerSaveDoc = {
+            ownerId: user.uid,
+            cash: STARTING_CASH,
+            vehicleId: 'rusty_pickup',
+            ownedVehicles: ['rusty_pickup'],
+            equippedSkin: 'rusty',
+            unlockedSkins: ['rusty'],
+            packagesDelivered: 0,
+            totalEarned: 0,
+            cargo: [],
+            updatedAt: serverTimestamp(),
+          };
+          const tBefore = Date.now();
+          await setDoc(playerRef, initialPayload);
+          const tAfter = Date.now();
+          const fresh = await getDoc(playerRef);
+          const freshData = fresh.data() as PlayerSaveDoc | undefined;
+          if (!cancelled && freshData?.updatedAt instanceof Timestamp) {
+            const clientMid = Math.round((tBefore + tAfter) / 2);
+            setServerOffsetMs(freshData.updatedAt.toMillis() - clientMid);
+          }
+        }
+        if (!cancelled) {
+          setSaveLoaded(true);
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, `players/${user.uid}`);
+      }
+    };
+
+    loadOrInitPlayer();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Debounced player save persistence
+  useEffect(() => {
+    if (!authReady || !user || !saveLoaded) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const playerRef = doc(db, 'players', user.uid);
+        const cap = VEHICLES[vehicleId]?.capacity || 3;
+        await setDoc(playerRef, {
+          ownerId: user.uid,
+          cash: Math.round(cash * 100) / 100,
+          vehicleId,
+          ownedVehicles,
+          equippedSkin,
+          unlockedSkins,
+          packagesDelivered,
+          totalEarned: Math.round(totalEarned * 100) / 100,
+          cargo: cargo.slice(0, cap),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `players/${user.uid}`);
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    user,
+    saveLoaded,
+    cash,
+    vehicleId,
+    ownedVehicles,
+    equippedSkin,
+    unlockedSkins,
+    cargo,
+    packagesDelivered,
+    totalEarned,
+  ]);
+
+  // Atomically initialize or rotate global weather
+  const rotateGlobalWeatherIfNeeded = useCallback(
+    async (uid: string) => {
+      if (rotatingWeatherRef.current) return;
+      rotatingWeatherRef.current = true;
+      const weatherRefDoc = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
+      try {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(weatherRefDoc);
+          const estimatedNow = Date.now() + serverOffsetMs;
+
+          if (!snap.exists()) {
+            const nextW = pickNextWeather();
+            tx.set(weatherRefDoc, {
+              currentWeather: nextW,
+              startedAt: serverTimestamp(),
+              durationMs: getRandomWeatherDurationMs(),
+              cycleId: 1,
+              updatedBy: uid,
+            });
+            return;
+          }
+
+          const data = snap.data();
+          const startedAtTs = data.startedAt as Timestamp | undefined;
+          const startedMs = startedAtTs ? startedAtTs.toMillis() : 0;
+          const durationMs = Math.min(
+            180000,
+            Math.max(60000, typeof data.durationMs === 'number' ? data.durationMs : 120000)
+          );
+
+          if (startedMs > 0 && estimatedNow >= startedMs + durationMs) {
+            const nextW = pickNextWeather(data.currentWeather as WeatherType);
+            tx.update(weatherRefDoc, {
+              currentWeather: nextW,
+              startedAt: serverTimestamp(),
+              durationMs: getRandomWeatherDurationMs(),
+              cycleId: (typeof data.cycleId === 'number' ? data.cycleId : 1) + 1,
+              updatedBy: uid,
+            });
+          }
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
+          handleFirestoreError(error, OperationType.WRITE, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
+        }
+      } finally {
+        rotatingWeatherRef.current = false;
+      }
+    },
+    [serverOffsetMs]
+  );
+
+  // Atomically initialize or restock global 5-minute shop
+  const restockGlobalShopIfNeeded = useCallback(
+    async (uid: string) => {
+      if (restockingShopRef.current) return;
+      restockingShopRef.current = true;
+      const shopRefDoc = doc(db, GLOBAL_STATE_COLLECTION, SHOP_DOC_ID);
+      try {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(shopRefDoc);
+          const estimatedNow = Date.now() + serverOffsetMs;
+
+          if (!snap.exists()) {
+            tx.set(shopRefDoc, {
+              startedAt: serverTimestamp(),
+              durationMs: SHOP_RESTOCK_MS,
+              cycleId: 1,
+              stock: rollGlobalShopStock(),
+              updatedBy: uid,
+            });
+            return;
+          }
+
+          const data = snap.data();
+          const startedAtTs = data.startedAt as Timestamp | undefined;
+          const startedMs = startedAtTs ? startedAtTs.toMillis() : 0;
+          const durationMs = SHOP_RESTOCK_MS;
+
+          if (startedMs > 0 && estimatedNow >= startedMs + durationMs) {
+            tx.update(shopRefDoc, {
+              startedAt: serverTimestamp(),
+              durationMs: SHOP_RESTOCK_MS,
+              cycleId: (typeof data.cycleId === 'number' ? data.cycleId : 1) + 1,
+              stock: rollGlobalShopStock(),
+              updatedBy: uid,
+            });
+          }
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
+          handleFirestoreError(error, OperationType.WRITE, `${GLOBAL_STATE_COLLECTION}/${SHOP_DOC_ID}`);
+        }
+      } finally {
+        restockingShopRef.current = false;
+      }
+    },
+    [serverOffsetMs]
+  );
+
+  // Global Weather live onSnapshot listener
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const weatherDocRef = doc(db, GLOBAL_STATE_COLLECTION, WEATHER_DOC_ID);
+    const unsubscribe = onSnapshot(
+      weatherDocRef,
+      (snap) => {
+        if (!snap.exists()) {
+          rotateGlobalWeatherIfNeeded(user.uid);
+          return;
+        }
+        const data = snap.data();
+        const startedTs = data.startedAt as Timestamp | null;
+        const startedAtMs = startedTs ? startedTs.toMillis() : Date.now() + serverOffsetMs;
+        const durationMs = Math.min(
+          180000,
+          Math.max(60000, typeof data.durationMs === 'number' ? data.durationMs : 120000)
+        );
+        const currentWeather = (data.currentWeather as WeatherType) || 'sunny';
+        const cycleId = typeof data.cycleId === 'number' ? data.cycleId : 1;
+
+        setGlobalWeather((prev) => {
+          if (prev.isSynced && prev.cycleId !== cycleId) {
+            pushLog(
+              `Global weather shifted to ${WEATHER_META[currentWeather].label}!`,
+              currentWeather === 'galactic' || currentWeather === 'thunder' ? 'good' : 'info'
+            );
+          }
+          return {
+            currentWeather,
+            startedAtMs,
+            durationMs,
+            cycleId,
+            updatedBy: String(data.updatedBy || ''),
+            isSynced: true,
+          };
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `${GLOBAL_STATE_COLLECTION}/${WEATHER_DOC_ID}`);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, user, serverOffsetMs, rotateGlobalWeatherIfNeeded, pushLog]);
+
+  // Global 5-Minute Shop live onSnapshot listener
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const shopDocRef = doc(db, GLOBAL_STATE_COLLECTION, SHOP_DOC_ID);
+    const unsubscribe = onSnapshot(
+      shopDocRef,
+      (snap) => {
+        if (!snap.exists()) {
+          restockGlobalShopIfNeeded(user.uid);
+          return;
+        }
+        const data = snap.data();
+        const startedTs = data.startedAt as Timestamp | null;
+        const startedAtMs = startedTs ? startedTs.toMillis() : Date.now() + serverOffsetMs;
+        const durationMs = SHOP_RESTOCK_MS;
+        const cycleId = typeof data.cycleId === 'number' ? data.cycleId : 1;
+        const stockRaw = (data.stock || {}) as Partial<GlobalShopStock>;
+        const stock: GlobalShopStock = {
+          rare: typeof stockRaw.rare === 'number' ? stockRaw.rare : 0,
+          golden: typeof stockRaw.golden === 'number' ? stockRaw.golden : 0,
+          void: typeof stockRaw.void === 'number' ? stockRaw.void : 0,
+        };
+
+        setGlobalShop((prev) => {
+          if (prev.isSynced && prev.cycleId !== cycleId) {
+            const highlights: string[] = [];
+            if (stock.rare > 0) highlights.push(`${stock.rare} Rare`);
+            if (stock.golden > 0) highlights.push(`${stock.golden} Golden`);
+            if (stock.void > 0) highlights.push(`${stock.void} VOID`);
+            pushLog(
+              highlights.length > 0
+                ? `Global Shop restocked: ${highlights.join(', ')}!`
+                : 'Global Shop restocked (Default packages available).',
+              highlights.length > 0 ? 'good' : 'info'
+            );
+          }
+          return {
+            startedAtMs,
+            durationMs,
+            cycleId,
+            stock,
+            isSynced: true,
+          };
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `${GLOBAL_STATE_COLLECTION}/${SHOP_DOC_ID}`);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, user, serverOffsetMs, restockGlobalShopIfNeeded, pushLog]);
+
+  // Game Heartbeat
+  useEffect(() => {
+    if (!authReady || !user || !saveLoaded) return;
+
+    lastRollAtRef.current = Date.now();
+    nextHouseAtRef.current = Date.now() + getRandomHouseDelayMs(vehicleIdRef.current);
+
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+
+      const estimatedNow = now + serverOffsetMs;
+      if (
+        globalWeather.isSynced &&
+        estimatedNow >= globalWeather.startedAtMs + globalWeather.durationMs + 250
+      ) {
+        rotateGlobalWeatherIfNeeded(user.uid);
+      }
+
+      if (
+        globalShop.isSynced &&
+        estimatedNow >= globalShop.startedAtMs + SHOP_RESTOCK_MS + 250
+      ) {
+        restockGlobalShopIfNeeded(user.uid);
+      }
+
+      // Continuous per-second mutation & bump checks
+      const elapsedMs = now - lastRollAtRef.current;
+      if (elapsedMs >= 1000) {
+        const dtSeconds = Math.min(5, elapsedMs / 1000);
+        lastRollAtRef.current = now;
+
+        const activeCargo = cargoRef.current;
+        const currentW = weatherRef.current;
+
+        if (activeCargo.length > 0) {
+          let anyMutated = false;
+          const newlyMutatedLabels: string[] = [];
+          let triggeredCutscene: MutationCutsceneEvent | null = null;
+
+          let updatedCargo = activeCargo.map((pkg) => {
+            const newMuts = rollWeatherMutationsForPackage(pkg, currentW, dtSeconds);
+            if (newMuts.length > 0) {
+              anyMutated = true;
+              newMuts.forEach((m) => {
+                newlyMutatedLabels.push(MUTATIONS[m].name);
+                if (m === 'struck' || m === 'voided' || m === 'starstruck') {
+                  triggeredCutscene = {
+                    id: `cs-${now}-${pkg.id}-${m}`,
+                    packageId: pkg.id,
+                    mutation: m,
+                  };
+                }
+              });
+              return {
+                ...pkg,
+                mutations: [...pkg.mutations, ...newMuts],
+              };
+            }
+            return pkg;
+          });
+
+          if (triggeredCutscene) {
+            const cs = triggeredCutscene as MutationCutsceneEvent;
+            setLastCutsceneEvent(cs);
+            if (cs.mutation === 'struck') soundEngine.playThunderStrike();
+            else if (cs.mutation === 'voided') soundEngine.playVoidCutscene();
+            else if (cs.mutation === 'starstruck') soundEngine.playStarstruckCutscene();
+          } else if (anyMutated) {
+            soundEngine.playMutation();
+          }
+
+          if (anyMutated) {
+            const mutText = newlyMutatedLabels.join(', ');
+            setLastMutationEvent({
+              id: `mut-${now}`,
+              label: `${mutText.toUpperCase()}!`,
+            });
+            pushLog(`Cargo stacked mutation: ${mutText}!`, 'good');
+          }
+
+          // Vehicle bump drop risk (disabled under $10 so player cannot lose)
+          const fallDenom = VEHICLES[vehicleIdRef.current]?.fallDenominator || 10;
+          const fallChance = perSecondChanceFromMinute(fallDenom, dtSeconds);
+          if (
+            cashRef.current >= DEFAULT_PACKAGE_PRICE &&
+            updatedCargo.length > 0 &&
+            Math.random() < fallChance
+          ) {
+            const dropIdx = Math.floor(Math.random() * updatedCargo.length);
+            const dropped = updatedCargo[dropIdx];
+            updatedCargo = updatedCargo.filter((_, i) => i !== dropIdx);
+            soundEngine.playFallOff();
+            setLastFallEvent({ id: `fall-${now}` });
+            pushLog(
+              `A bump shook a package (${formatMoney(calculatePackageValue(dropped))}) off your truck!`,
+              'warn'
+            );
+          }
+
+          if (anyMutated || updatedCargo.length !== activeCargo.length) {
+            setCargo(updatedCargo);
+          }
+        }
+      }
+
+      // Random House arrival
+      if (now >= nextHouseAtRef.current) {
+        nextHouseAtRef.current = now + getRandomHouseDelayMs(vehicleIdRef.current);
+        houseDeliveredRef.current = false;
+        houseProgressRef.current = 0;
+        setHouseProgress(0);
+      }
+    }, 250);
+
+    return () => window.clearInterval(interval);
+  }, [
+    authReady,
+    user,
+    saveLoaded,
+    serverOffsetMs,
+    globalWeather.isSynced,
+    globalWeather.startedAtMs,
+    globalWeather.durationMs,
+    globalShop.isSynced,
+    globalShop.startedAtMs,
+    globalShop.durationMs,
+    rotateGlobalWeatherIfNeeded,
+    restockGlobalShopIfNeeded,
+    pushLog,
+  ]);
+
+  // Smooth 60fps house pass animation & delivery trigger
+  const houseActive = houseProgress !== null;
+  useEffect(() => {
+    if (!houseActive) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const step = (t: number) => {
+      const dt = Math.min(0.05, (t - lastTime) / 1000);
+      lastTime = t;
+
+      const cur = houseProgressRef.current;
+      if (cur === null) return;
+      const speedMult = VEHICLES[vehicleIdRef.current]?.speedMultiplier || 1;
+      const next = cur + dt * 0.095 * speedMult;
+
+      if (next >= 0.44 && !houseDeliveredRef.current) {
+        houseDeliveredRef.current = true;
+        const unlocked = cargoRef.current.filter((p) => !p.locked);
+        if (unlocked.length > 0) {
+          const chosen = unlocked[Math.floor(Math.random() * unlocked.length)];
+          const payout = calculatePackageValue(chosen);
+          setCargo((c) => c.filter((p) => p.id !== chosen.id));
+          setCash((prevCash) => Math.round((prevCash + payout) * 100) / 100);
+          setPackagesDelivered((d) => d + 1);
+          setTotalEarned((e) => Math.round((e + payout) * 100) / 100);
+          soundEngine.playDelivery();
+          setLastDeliveredEvent({
+            id: `deliv-${Date.now()}`,
+            payout,
+            packageId: chosen.id,
+            mutationsCount: chosen.mutations.length,
+          });
+          const mutText =
+            chosen.mutations.length > 0
+              ? ` (${chosen.mutations.map((m) => MUTATIONS[m].name).join(' + ')})`
+              : '';
+          pushLog(
+            `Delivered ${PACKAGE_CATALOG[chosen.type].name}${mutText} for +${formatMoney(payout)}.`,
+            'good'
+          );
+        } else if (cargoRef.current.length > 0) {
+          pushLog('Passed a house, but all cargo is locked.', 'info');
+        } else {
+          pushLog('Passed a roadside house with an empty truck bed.', 'info');
+        }
+      }
+
+      if (next >= 1) {
+        houseProgressRef.current = null;
+        setHouseProgress(null);
+        return;
+      }
+
+      houseProgressRef.current = next;
+      setHouseProgress(next);
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [houseActive, pushLog]);
+
+  // Handlers
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Sign in failed. Please try again.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      console.error('Sign out failed:', error);
+    }
+  };
+
+  const handleBuyPackage = async (type: PackageType) => {
+    if (!user || buyingType !== null) return;
+    const item = PACKAGE_CATALOG[type];
+    const cap = VEHICLES[vehicleId]?.capacity || 3;
+    if (cash < item.price || cargo.length >= cap) return;
+
+    if (type === 'default') {
+      const newPkg: CargoPackage = {
+        id: `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: 'default',
+        basePrice: item.price,
+        locked: false,
+        mutations: [],
+      };
+      setCash((c) => Math.round((c - item.price) * 100) / 100);
+      setCargo((prev) => [...prev, newPkg]);
+      soundEngine.playBuy();
+      pushLog(`Bought ${item.name} (${formatMoney(item.price)}).`, 'info');
+      return;
+    }
+
+    // Limited global stock: atomic Firestore transaction on /globalState/shop
+    setBuyingType(type);
+    const shopRefDoc = doc(db, GLOBAL_STATE_COLLECTION, SHOP_DOC_ID);
+    try {
+      const bought = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(shopRefDoc);
+        if (!snap.exists()) return false;
+        const data = snap.data();
+        const stock = (data.stock || {}) as GlobalShopStock;
+        const key = type as 'rare' | 'golden' | 'void';
+        const available = typeof stock[key] === 'number' ? stock[key] : 0;
+        if (available <= 0) return false;
+
+        tx.update(shopRefDoc, {
+          stock: {
+            rare: key === 'rare' ? stock.rare - 1 : stock.rare,
+            golden: key === 'golden' ? stock.golden - 1 : stock.golden,
+            void: key === 'void' ? stock.void - 1 : stock.void,
+          },
+          updatedBy: user.uid,
+        });
+        return true;
+      });
+
+      if (!bought) {
+        pushLog(`${item.name} just sold out globally!`, 'warn');
+        return;
+      }
+
+      const newPkg: CargoPackage = {
+        id: `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type,
+        basePrice: item.price,
+        locked: false,
+        mutations: [],
+      };
+      setCash((c) => Math.round((c - item.price) * 100) / 100);
+      setCargo((prev) => [...prev, newPkg]);
+      soundEngine.playBuy();
+      pushLog(`Bought ${item.name} (${formatMoney(item.price)}) from global stock!`, 'good');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
+        handleFirestoreError(error, OperationType.WRITE, `${GLOBAL_STATE_COLLECTION}/${SHOP_DOC_ID}`);
+      }
+      pushLog(`Could not claim ${item.name} right now.`, 'warn');
+    } finally {
+      setBuyingType(null);
+    }
+  };
+
+  const handleBuyVehicle = (vId: VehicleId) => {
+    const v = VEHICLES[vId];
+    if (!v || ownedVehicles.includes(vId) || cash < v.price) return;
+    setCash((c) => Math.round((c - v.price) * 100) / 100);
+    setOwnedVehicles((prev) => [...prev, vId]);
+    setVehicleId(vId);
+    soundEngine.playChestReveal('Rare');
+    pushLog(`Purchased and equipped ${v.name} (Capacity: ${v.capacity})!`, 'good');
+  };
+
+  const handleEquipVehicle = (vId: VehicleId) => {
+    if (!ownedVehicles.includes(vId)) return;
+    const cap = VEHICLES[vId].capacity;
+    if (cargo.length > cap) {
+      pushLog(`Deliver or clear cargo down to ${cap} boxes before switching to ${VEHICLES[vId].name}.`, 'warn');
+      return;
+    }
+    setVehicleId(vId);
+    soundEngine.playLock(true);
+    pushLog(`Switched vehicle to ${VEHICLES[vId].name}.`, 'info');
+  };
+
+  const handleToggleLock = useCallback((pkgId: string) => {
+    setCargo((prev) =>
+      prev.map((pkg) => {
+        if (pkg.id !== pkgId) return pkg;
+        const nextLocked = !pkg.locked;
+        soundEngine.playLock(nextLocked);
+        return { ...pkg, locked: nextLocked };
+      })
+    );
+  }, []);
+
+  const handleRoadsideJob = () => {
+    if (cash >= DEFAULT_PACKAGE_PRICE || cargo.length > 0) return;
+    setCash((c) => Math.round((c + 10) * 100) / 100);
+    soundEngine.playBuy();
+    pushLog('Completed a quick roadside tow job for +$10.00.', 'good');
+  };
+
+  const handleDeductChestCost = () => {
+    if (cashRef.current < COMMON_CHEST_PRICE) return false;
+    setCash((c) => Math.round((c - COMMON_CHEST_PRICE) * 100) / 100);
+    return true;
+  };
+
+  const handleOpenChestResult = useCallback(
+    (wonSkin: SkinId, isDuplicate: boolean) => {
+      const def = SKINS[wonSkin];
+      if (isDuplicate) {
+        setCash((c) => Math.round((c + DUPLICATE_SKIN_REFUND) * 100) / 100);
+        pushLog(
+          `Chest rolled duplicate ${def.name} (${def.rarity}) — refunded +${formatMoney(DUPLICATE_SKIN_REFUND)}.`,
+          'info'
+        );
+      } else {
+        setUnlockedSkins((prev) => (prev.includes(wonSkin) ? prev : [...prev, wonSkin]));
+        pushLog(`Unlocked ${def.rarity} "${def.name}" vehicle skin!`, 'good');
+      }
+    },
+    [pushLog]
+  );
+
+  const handleEquipSkin = useCallback(
+    (skinId: SkinId) => {
+      if (!unlockedSkins.includes(skinId)) return;
+      setEquippedSkin(skinId);
+      soundEngine.playLock(true);
+      pushLog(`Equipped ${SKINS[skinId].name} skin on your vehicle.`, 'info');
+    },
+    [unlockedSkins, pushLog]
+  );
+
+  const toggleMute = () => {
+    soundEngine.muted = !muted;
+    setMuted(!muted);
+  };
+
+  const weatherMeta = WEATHER_META[globalWeather.currentWeather];
+  const restockRemainingMs = useMemo(() => {
+    const refNow = nowTick + serverOffsetMs;
+    return Math.min(
+      SHOP_RESTOCK_MS,
+      Math.max(0, globalShop.startedAtMs + SHOP_RESTOCK_MS - refNow)
+    );
+  }, [nowTick, serverOffsetMs, globalShop]);
+
+  const currentVehicle = VEHICLES[vehicleId];
+  const cargoProtected = cash < DEFAULT_PACKAGE_PRICE;
+
+  const WeatherIcon =
+    globalWeather.currentWeather === 'thunder'
+      ? CloudLightning
+      : globalWeather.currentWeather === 'galactic'
+      ? Sparkles
+      : globalWeather.currentWeather === 'rainy'
+      ? CloudRain
+      : globalWeather.currentWeather === 'snowy'
+      ? Snowflake
+      : Sun;
+
+  if (!authReady || !user) {
+    return (
+      <div className="h-screen overflow-hidden bg-[#111318] text-[#F4F1EA] relative flex items-center justify-center p-4">
+        <div className="absolute inset-0 opacity-35 pointer-events-none flex items-center justify-center overflow-hidden">
+          <div className="w-full max-w-6xl aspect-[2/1]">
+            <HighwayCanvas
+              weather="sunny"
+              vehicleId="rusty_pickup"
+              equippedSkin="rusty"
+              cargo={[]}
+              houseIncomingProgress={null}
+              lastDeliveredEvent={null}
+              lastMutationEvent={null}
+              lastCutsceneEvent={null}
+              lastFallEvent={null}
+              onToggleLock={() => {}}
+            />
+          </div>
+        </div>
+        <div className="relative z-10 max-w-md w-full bg-[#161922]/95 border-2 border-[#363E52] p-6 shadow-2xl">
+          <h1 className="font-pixel text-2xl text-amber-400 mb-2">
+            Packagebound
+          </h1>
+          <p className="text-sm text-slate-300 leading-relaxed mb-4">
+            Haul rare crates across dynamic global storms, trigger lightning and galactic cutscenes, and upgrade up to a 12-slot SEMI-Truck.
+          </p>
+          <div className="text-xs text-slate-400 border-t border-b border-[#262B38] py-3 mb-5">
+            Sign in with Google to sync Global Weather, the 5-minute Global Package Shop, and your saved trucks and skins.
+          </div>
+
+          {authError && (
+            <p className="text-xs text-rose-300 bg-rose-950/50 border border-rose-700/60 px-3 py-2 mb-4">
+              {authError}
+            </p>
+          )}
+
+          <button
+            type="button"
+            disabled={!authReady || authBusy}
+            onClick={handleSignIn}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 bg-amber-500 hover:bg-amber-400 disabled:bg-[#262B38] disabled:text-slate-500 text-stone-950 font-bold text-sm transition-colors cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            {!authReady ? 'Connecting...' : authBusy ? 'Signing In...' : 'Sign in with Google to Play'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#111318] text-[#F4F1EA] flex flex-col">
+      {/* Top Bar Contract: 3 Zones */}
+      <header className="border-b-2 border-[#262B38] bg-[#161922] px-4 py-2 shrink-0">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-6">
+          <span className="font-pixel text-base text-amber-400 tracking-tight whitespace-nowrap shrink-0">
+            Packagebound
+          </span>
+
+          <div className="hidden md:flex items-center gap-4 text-xs text-slate-300 whitespace-nowrap shrink-0">
+            <div className="flex items-center gap-1.5">
+              <WeatherIcon className="w-4 h-4" style={{ color: weatherMeta.accentHex }} />
+              <span className="font-semibold text-white">{weatherMeta.label}</span>
+            </div>
+
+            <span aria-hidden="true" className="text-slate-700">|</span>
+
+            <div className="font-mono-num">
+              <span className="text-slate-400 mr-1.5">Cash</span>
+              <span className="text-emerald-400 font-bold text-sm">{formatMoney(cash)}</span>
+            </div>
+
+            <span aria-hidden="true" className="text-slate-700">|</span>
+
+            <div className="font-mono-num">
+              <span className="text-slate-400 mr-1.5">Delivered</span>
+              <span className="text-slate-100 font-semibold">{packagesDelivered}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+              className="p-2 border border-[#2D3342] bg-[#1B1F29] hover:border-slate-400 text-slate-300 transition-colors cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title={`Signed in as ${user.displayName || user.email}`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#2D3342] bg-[#1B1F29] hover:border-slate-400 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+
+            {/* Icon-only Package Store Button */}
+            <button
+              type="button"
+              onClick={() => setPackageStoreOpen(true)}
+              aria-label="Global Package Shop"
+              title="Global Package Shop"
+              className="p-2 bg-amber-500 hover:bg-amber-400 text-stone-950 transition-colors shrink-0 cursor-pointer"
+            >
+              <Package className="w-4 h-4" />
+            </button>
+
+            {/* Car Button to the right of Package Button */}
+            <button
+              type="button"
+              onClick={() => setVehiclesModalOpen(true)}
+              aria-label="Vehicles, Skins & Chest Store"
+              title="Vehicles, Skins & Chest Store"
+              className="p-2 border border-[#363E52] bg-[#1B1F29] hover:border-amber-400 text-amber-400 transition-colors shrink-0 cursor-pointer"
+            >
+              <Car className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Non-scrolling Main Viewport */}
+      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 py-3 flex flex-col gap-3">
+        <div className="flex-1 min-h-0 flex items-center justify-center">
+          <div className="w-full max-w-[calc((100vh-232px)*2)] aspect-[2/1]">
+            <HighwayCanvas
+              weather={globalWeather.currentWeather}
+              vehicleId={vehicleId}
+              equippedSkin={equippedSkin}
+              cargo={cargo}
+              houseIncomingProgress={houseProgress}
+              lastDeliveredEvent={lastDeliveredEvent}
+              lastMutationEvent={lastMutationEvent}
+              lastCutsceneEvent={lastCutsceneEvent}
+              lastFallEvent={lastFallEvent}
+              onToggleLock={handleToggleLock}
+            />
+          </div>
+        </div>
+
+        {/* Compact Bottom Workbench */}
+        <div className="shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
+          <div className="lg:col-span-8">
+            <CargoDock
+              cargo={cargo}
+              capacity={currentVehicle.capacity}
+              cash={cash}
+              onToggleLock={handleToggleLock}
+              onOpenStore={() => setPackageStoreOpen(true)}
+              onRoadsideJob={handleRoadsideJob}
+            />
+          </div>
+
+          <div className="lg:col-span-4 bg-[#161922] border-2 border-[#2D3342] p-3 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-1.5">
+                  <WeatherIcon className="w-3.5 h-3.5" style={{ color: weatherMeta.accentHex }} />
+                  <span className="font-pixel text-xs text-[#F4F1EA]">
+                    {weatherMeta.label} Odds
+                  </span>
+                </div>
+                <span className="font-mono-num text-[11px] text-slate-400">
+                  Shop: {formatCountdown(restockRemainingMs)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-num text-slate-300 mb-2">
+                {WEATHER_MUTATIONS[globalWeather.currentWeather].map((mutId, idx) => {
+                  const def = MUTATIONS[mutId];
+                  return (
+                    <React.Fragment key={mutId}>
+                      {idx > 0 && <span className="text-slate-600">·</span>}
+                      <span>
+                        {def.name} {def.multiplier}x (1/{def.denominator})
+                      </span>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="border-t border-[#262B38] pt-2 flex items-center justify-between gap-2 text-[11px]">
+              <span
+                className={`truncate ${
+                  latestLog.tone === 'good'
+                    ? 'text-emerald-300'
+                    : latestLog.tone === 'warn'
+                    ? 'text-rose-300'
+                    : 'text-slate-300'
+                }`}
+              >
+                {latestLog.text}
+              </span>
+              <span className="font-mono-num text-slate-400 whitespace-nowrap shrink-0">
+                {cargoProtected ? 'Safe (<$10)' : `Earned ${formatMoney(totalEarned)}`}
+              </span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Global 5-Minute Package Shop Modal */}
+      <PackageStoreModal
+        open={packageStoreOpen}
+        cash={cash}
+        cargoCount={cargo.length}
+        cargoCapacity={currentVehicle.capacity}
+        shopState={globalShop}
+        restockRemainingMs={restockRemainingMs}
+        buyingType={buyingType}
+        onClose={() => setPackageStoreOpen(false)}
+        onBuyPackage={handleBuyPackage}
+      />
+
+      {/* Vehicles, Skins & Chest Store Modal */}
+      <VehiclesModal
+        open={vehiclesModalOpen}
+        cash={cash}
+        vehicleId={vehicleId}
+        ownedVehicles={ownedVehicles}
+        equippedSkin={equippedSkin}
+        unlockedSkins={unlockedSkins}
+        onClose={() => setVehiclesModalOpen(false)}
+        onBuyVehicle={handleBuyVehicle}
+        onEquipVehicle={handleEquipVehicle}
+        onEquipSkin={handleEquipSkin}
+        onDeductChestCost={handleDeductChestCost}
+        onOpenChestResult={handleOpenChestResult}
+      />
+    </div>
+  );
+}
