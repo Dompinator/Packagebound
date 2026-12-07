@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Lock, PackagePlus, Unlock, Wrench } from 'lucide-react';
 import {
   DEFAULT_PACKAGE_PRICE,
@@ -35,6 +35,19 @@ export const CargoDock: React.FC<CargoDockProps> = ({
   const visibleCargo = cargo.slice(0, capacity);
   const emptySlots = Math.max(0, capacity - visibleCargo.length);
   const needsRescue = cash < DEFAULT_PACKAGE_PRICE && visibleCargo.length === 0;
+  const lastCardTapRef = useRef<{ pkgId: string; atMs: number } | null>(null);
+
+  const handleCardPointerUp = (e: React.PointerEvent<HTMLDivElement>, pkgId: string) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    const now = performance.now();
+    const prev = lastCardTapRef.current;
+    if (prev && prev.pkgId === pkgId && now - prev.atMs <= 380) {
+      lastCardTapRef.current = null;
+      onToggleLock(pkgId);
+    } else {
+      lastCardTapRef.current = { pkgId, atMs: now };
+    }
+  };
 
   return (
     <section className="bg-[#161922] border-2 border-[#2D3342] p-3">
@@ -44,8 +57,8 @@ export const CargoDock: React.FC<CargoDockProps> = ({
             Cargo ({visibleCargo.length}/{capacity})
           </h2>
           <span className="hidden sm:inline text-slate-500">·</span>
-          <span className="hidden sm:inline text-[11px] text-slate-400">
-            Drag boxes on truck to reorder · Right-click to lock
+          <span className="text-[11px] text-slate-400">
+            Drag boxes on truck · Double-tap or right-click to lock
           </span>
         </div>
 
@@ -78,11 +91,12 @@ export const CargoDock: React.FC<CargoDockProps> = ({
           return (
             <div
               key={pkg.id}
+              onPointerUp={(e) => handleCardPointerUp(e, pkg.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onToggleLock(pkg.id);
               }}
-              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 border transition-colors ${
+              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 border transition-colors select-none ${
                 pkg.locked
                   ? 'bg-[#1D1A14] border-amber-500/60'
                   : 'bg-[#1B1F29] border-[#2D3342] hover:border-slate-500'

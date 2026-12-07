@@ -108,6 +108,10 @@ interface DragState {
   pointerX: number;
   pointerY: number;
   prevPointerX: number;
+  startX: number;
+  startY: number;
+  startedAtMs: number;
+  activated: boolean;
   dangledX: number;
   dangledY: number;
   angle: number;
@@ -357,6 +361,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
   const exhaustRef = useRef<Particle[]>([]);
   const weatherParticlesRef = useRef<Particle[]>(createWeatherParticles(weather));
   const dragRef = useRef<DragState | null>(null);
+  const lastTapRef = useRef<{ pkgId: string; atMs: number } | null>(null);
   const pkgVisualPosRef = useRef<Map<string, { rx: number; ry: number }>>(new Map());
   const truckCoordRef = useRef<{ x: number; y: number }>({ x: 100, y: 104 });
 
@@ -928,7 +933,15 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       const pkgCoordMap = new Map<string, { px: number; py: number }>();
       const nextHitboxes: PackageHitbox[] = [];
 
-      let activeDrag = dragRef.current;
+      if (dragRef.current && !dragRef.current.activated && nowMs - dragRef.current.startedAtMs >= 140) {
+        dragRef.current.activated = true;
+        setIsDraggingPkg(true);
+        setHoveredPkgId(null);
+        setTooltipPos(null);
+        soundEngine.playPickup();
+      }
+
+      let activeDrag = dragRef.current?.activated ? dragRef.current : null;
       if (activeDrag) {
         const liveOrigIdx = visibleCargo.findIndex((p) => p.id === activeDrag!.pkgId);
         if (liveOrigIdx < 0) {
@@ -1687,11 +1700,47 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       if (!pos) return;
       drag.pointerX = pos.cx;
       drag.pointerY = pos.cy;
+      if (!drag.activated) {
+        const moved = Math.hypot(pos.cx - drag.startX, pos.cy - drag.startY);
+        if (moved >= 3) {
+          drag.activated = true;
+          setIsDraggingPkg(true);
+          setHoveredPkgId(null);
+          setTooltipPos(null);
+          soundEngine.playPickup();
+        }
+      }
     };
 
     const handleWindowPointerUp = () => {
       const drag = dragRef.current;
       if (!drag) return;
+      dragRef.current = null;
+
+      if (!drag.activated) {
+        // Quick tap without dragging -> check for double-tap / double-click to lock/unlock
+        const now = performance.now();
+        const prevTap = lastTapRef.current;
+        if (prevTap && prevTap.pkgId === drag.pkgId && now - prevTap.atMs <= 380) {
+          lastTapRef.current = null;
+          const targetPkg = cargoRef.current.find((p) => p.id === drag.pkgId);
+          onToggleLock(drag.pkgId);
+          bannersRef.current.push({
+            id: `lock-${Date.now()}`,
+            text: targetPkg?.locked ? 'UNLOCKED' : 'LOCKED',
+            x: Math.round(internalWRef.current / 2) - 22,
+            y: 80,
+            color: targetPkg?.locked ? '#94a3b8' : '#fbbf24',
+            life: 0,
+            maxLife: 65,
+          });
+        } else {
+          lastTapRef.current = { pkgId: drag.pkgId, atMs: now };
+        }
+        return;
+      }
+
+      lastTapRef.current = null;
       const truck = truckCoordRef.current;
       pkgVisualPosRef.current.set(drag.pkgId, {
         rx: drag.dangledX - 8 - truck.x,
@@ -1700,7 +1749,6 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       const fromIdx = drag.originIdx;
       const toIdx = drag.targetIdx;
-      dragRef.current = null;
       setIsDraggingPkg(false);
 
       if (fromIdx !== toIdx) {
@@ -1717,7 +1765,7 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       window.removeEventListener('pointerup', handleWindowPointerUp);
       window.removeEventListener('pointercancel', handleWindowPointerUp);
     };
-  }, []);
+  }, [onToggleLock]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1731,19 +1779,19 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
       pointerX: hit.cx,
       pointerY: hit.cy,
       prevPointerX: hit.cx,
+      startX: hit.cx,
+      startY: hit.cy,
+      startedAtMs: performance.now(),
+      activated: false,
       dangledX: hit.box.x + 8,
       dangledY: hit.box.y + 5,
       angle: 0,
       angVel: 0,
     };
-    setIsDraggingPkg(true);
-    setHoveredPkgId(null);
-    setTooltipPos(null);
-    soundEngine.playPickup();
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (dragRef.current) return;
+    if (dragRef.current?.activated) return;
     const hit = findHoveredPackage(e.clientX, e.clientY);
     if (hit) {
       setHoveredPkgId(hit.pkg.id);
@@ -1829,8 +1877,8 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
           </div>
           <div className="text-[11px] font-medium text-amber-200/90">
             {hoveredPkg.locked
-              ? 'Locked · Hold Left-click to Drag · Right-click Unlock'
-              : 'Hold Left-click to Drag · Right-click Lock'}
+              ? 'Locked · Hold to Drag · Double-tap or Right-click Unlock'
+              : 'Hold to Drag · Double-tap or Right-click Lock'}
           </div>
         </div>
       )}
