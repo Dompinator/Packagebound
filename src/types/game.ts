@@ -26,7 +26,12 @@ export type MutationId =
 
 export type PackageType = 'default' | 'rare' | 'golden' | 'void' | 'eclipsed';
 
-export type VehicleId = 'rusty_pickup' | 'better_pickup' | 'semi_truck';
+export type VehicleId =
+  | 'rusty_pickup'
+  | 'better_pickup'
+  | 'semi_truck'
+  | 'supercar'
+  | 'super_semi_truck';
 
 export type SkinRarity =
   | 'Starter'

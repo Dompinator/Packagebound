@@ -110,6 +110,8 @@ export const VEHICLE_ORDER: VehicleId[] = [
   'rusty_pickup',
   'better_pickup',
   'semi_truck',
+  'supercar',
+  'super_semi_truck',
 ];
 
 export const VEHICLES: Record<VehicleId, VehicleDefinition> = {
@@ -144,7 +146,29 @@ export const VEHICLES: Record<VehicleId, VehicleDefinition> = {
     speedMultiplier: 2.0,
     houseDelayMinMs: 60000,
     houseDelayMaxMs: 95000,
-    description: 'Heavy 18-wheeler hauling 12 packages at top highway speed with 1/60 drop risk.',
+    description: 'Heavy 18-wheeler hauling 12 packages at fast highway speed with 1/60 drop risk.',
+  },
+  supercar: {
+    id: 'supercar',
+    name: 'SuperCar',
+    price: 4800,
+    capacity: 6,
+    fallDenominator: 45,
+    speedMultiplier: 4.0,
+    houseDelayMinMs: 22500,
+    houseDelayMaxMs: 37500,
+    description: 'Twin-turbo hypercar carrying 6 packages that reaches roadside houses 4x faster.',
+  },
+  super_semi_truck: {
+    id: 'super_semi_truck',
+    name: 'SuperSEMI-Truck',
+    price: 6000,
+    capacity: 24,
+    fallDenominator: 60,
+    speedMultiplier: 1.0,
+    houseDelayMinMs: 90000,
+    houseDelayMaxMs: 150000,
+    description: 'Colossal multi-axle mega-rig hauling 24 packages at normal house speed with 1/60 drop risk.',
   },
 };
 

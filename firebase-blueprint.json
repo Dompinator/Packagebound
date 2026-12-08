@@ -81,7 +81,7 @@
         },
         "vehicleId": {
           "type": "string",
-          "enum": ["rusty_pickup", "better_pickup", "semi_truck"],
+          "enum": ["rusty_pickup", "better_pickup", "semi_truck", "supercar", "super_semi_truck"],
           "maxLength": 32,
           "description": "Currently equipped vehicle identifier"
         },
@@ -121,7 +121,7 @@
         },
         "cargo": {
           "type": "array",
-          "description": "Current packages loaded in the truck bed (max 12)"
+          "description": "Current packages loaded in the truck bed (max 24)"
         },
         "updatedAt": {
           "type": "string",

@@ -1139,6 +1139,10 @@ export default function App() {
     setCash((c) => Math.round((c - v.price) * 100) / 100);
     setOwnedVehicles((prev) => [...prev, vId]);
     setVehicleId(vId);
+    nextHouseAtRef.current = Math.min(
+      nextHouseAtRef.current,
+      Date.now() + getRandomHouseDelayMs(vId)
+    );
     soundEngine.playChestReveal('Rare');
     pushLog(`Purchased and equipped ${v.name} (Capacity: ${v.capacity})!`, 'good');
   };
@@ -1151,6 +1155,10 @@ export default function App() {
       return;
     }
     setVehicleId(vId);
+    nextHouseAtRef.current = Math.min(
+      nextHouseAtRef.current,
+      Date.now() + getRandomHouseDelayMs(vId)
+    );
     soundEngine.playLock(true);
     pushLog(`Switched vehicle to ${VEHICLES[vId].name}.`, 'info');
   };

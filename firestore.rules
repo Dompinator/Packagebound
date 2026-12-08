@@ -91,7 +91,10 @@ service cloud.firestore {
     }
 
     function isValidVehicleId(v) {
-      return v is string && v.size() >= 1 && v.size() <= 32 && v in ['rusty_pickup', 'better_pickup', 'semi_truck'];
+      return v is string
+        && v.size() >= 1
+        && v.size() <= 32
+        && v in ['rusty_pickup', 'better_pickup', 'semi_truck', 'supercar', 'super_semi_truck'];
     }
 
     function isValidSkinId(skin) {
@@ -165,7 +168,7 @@ service cloud.firestore {
         && isValidSkinId(data.unlockedSkins[0])
         && data.packagesDelivered is int && data.packagesDelivered >= 0
         && data.totalEarned is number && data.totalEarned >= 0
-        && data.cargo is list && data.cargo.size() <= 12
+        && data.cargo is list && data.cargo.size() <= 24
         && (data.cargo.size() == 0 || isValidCargoPackage(data.cargo[0]))
         && data.updatedAt is timestamp;
     }

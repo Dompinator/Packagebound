@@ -4,6 +4,8 @@ import {
   drawBetterPickup,
   drawRustyTruck,
   drawSemiTruckPreview,
+  drawSuperCar,
+  drawSuperSemiTruckPreview,
 } from '../utils/pixelSprites';
 
 interface TruckSkinPreviewProps {
@@ -42,7 +44,11 @@ export const TruckSkinPreview: React.FC<TruckSkinPreviewProps> = ({
       ctx.imageSmoothingEnabled = false;
       ctx.clearRect(0, 0, 128, 54);
       const v = vehicleRef.current;
-      if (v === 'semi' || v === 'semi_truck') {
+      if (v === 'super_semi_truck') {
+        drawSuperSemiTruckPreview(ctx, 6, 22, tick, skinRef.current);
+      } else if (v === 'supercar') {
+        drawSuperCar(ctx, 4, 20, tick, false, skinRef.current);
+      } else if (v === 'semi' || v === 'semi_truck') {
         drawSemiTruckPreview(ctx, 14, 21, tick, skinRef.current);
       } else if (v === 'better_pickup') {
         drawBetterPickup(ctx, 9, 20, tick, false, skinRef.current);

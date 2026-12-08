@@ -12,7 +12,7 @@
    - Only the authenticated, email-verified owner (`request.auth.uid == userId && request.auth.token.email_verified == true`) can read or write their own save document.
    - `list` operations on `/players` are forbidden to prevent scraping other players' saves.
    - `ownerId` is immutable and must equal `request.auth.uid`.
-   - `cargo` is strictly bounded (`<= 12` items) with element-type checking (allowing `'default'`, `'rare'`, `'golden'`, `'void'`, `'eclipsed'`).
+   - `cargo` is strictly bounded (`<= 24` items) with element-type checking (allowing `'default'`, `'rare'`, `'golden'`, `'void'`, `'eclipsed'`).
    - `updatedAt` must equal `request.time`.
 
 ## 2. The "Dirty Dozen" Payloads (Adversarial Rejection Matrix)
@@ -27,4 +27,4 @@
 9. Shadow field injection on `/globalState/weather` (e.g. `isAdmin: true`) -> `PERMISSION_DENIED`
 10. Cross-user read or write on `/players/otherUid` -> `PERMISSION_DENIED`
 11. Identity spoofing (`ownerId: 'otherUid'` inside `/players/{myUid}`) -> `PERMISSION_DENIED`
-12. Resource poisoning (`cargo` array with > 12 items or negative cash) -> `PERMISSION_DENIED`
+12. Resource poisoning (`cargo` array with > 24 items or negative cash) -> `PERMISSION_DENIED`

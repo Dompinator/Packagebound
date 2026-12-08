@@ -268,7 +268,13 @@ export const VehiclesModal: React.FC<VehiclesModalProps> = ({
                           {v.description}
                         </p>
                         <p className="text-[11px] font-mono-num text-slate-400 mt-1">
-                          Capacity: {v.capacity} Packages · Speed: {v.speedMultiplier}x · Drop Risk: 1/{v.fallDenominator}/min
+                          Capacity: {v.capacity} Packages · House Rate:{' '}
+                          {v.id === 'supercar'
+                            ? '4x Faster'
+                            : v.houseDelayMinMs === 90000
+                            ? 'Normal'
+                            : `${v.speedMultiplier}x`}{' '}
+                          · Drop Risk: 1/{v.fallDenominator}/min
                         </p>
                       </div>
                     </div>

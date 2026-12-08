@@ -366,6 +366,14 @@ export function drawVehicle(
     drawSemiTruck(ctx, tx, ty, tick, headlightsOn, skinId);
     return;
   }
+  if (vehicleId === 'supercar') {
+    drawSuperCar(ctx, tx, ty, tick, headlightsOn, skinId);
+    return;
+  }
+  if (vehicleId === 'super_semi_truck') {
+    drawSuperSemiTruck(ctx, tx, ty, tick, headlightsOn, skinId);
+    return;
+  }
   drawRustyTruck(ctx, tx, ty, tick, headlightsOn, skinId);
 }
 
@@ -656,6 +664,260 @@ export function drawSemiTruckPreview(
   drawPixelWheel(ctx, x + 28, y + 20, tick);
   drawPixelWheel(ctx, x + 76, y + 20, tick);
   drawPixelWheel(ctx, x + 94, y + 20, tick);
+}
+
+/**
+ * SuperCar ($4,800, 122px wide, holds 6 packages 3x2, reaches houses 4x faster).
+ */
+export function drawSuperCar(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tick: number,
+  headlightsOn: boolean,
+  skinId: SkinId = 'rusty'
+) {
+  const x = Math.round(tx);
+  const y = Math.round(ty);
+  const skin = SKINS[skinId] || SKINS.rusty;
+
+  // Low aerodynamic ground shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fillRect(x + 2, y + 25, 118, 4);
+
+  if (headlightsOn) {
+    drawHeadlightBeam(ctx, x + 121, y + 16);
+  }
+
+  // Carbon rear diffuser & twin titanium exhausts
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(x, y + 17, 118, 4);
+  ctx.fillStyle = '#38bdf8';
+  if ((tick >> 1) % 3 === 0) {
+    ctx.fillRect(x - 6, y + 16, 4, 2);
+  }
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(x - 3, y + 16, 4, 3);
+
+  // Rear carbon GT spoiler wing
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(x + 3, y + 1, 2, 7);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(x - 2, y - 1, 12, 3);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x - 2, y - 1, 12, 1);
+
+  // Rear cargo bay deck (spans x+3..x+58 for 3x2 crates)
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x + 2, y + 6, 56, 12);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x + 2, y + 6, 56, 2);
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(x + 3, y + 4, 54, 2);
+
+  // Mid-rear engine intake louver & aero haunch
+  ctx.fillStyle = skin.shadeColor;
+  ctx.fillRect(x + 48, y + 8, 12, 7);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(x + 51, y + 9, 6, 5);
+
+  // Sleek sloped teardrop cockpit & front wedge nose
+  ctx.fillStyle = skin.cabColor;
+  ctx.fillRect(x + 58, y - 4, 28, 22);
+  ctx.fillRect(x + 62, y - 7, 18, 4);
+  // Sloped front hood & sharp aero nose
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x + 86, y + 4, 22, 14);
+  ctx.fillRect(x + 108, y + 8, 10, 10);
+  ctx.fillRect(x + 116, y + 12, 5, 6);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x + 63, y - 8, 16, 2);
+  ctx.fillRect(x + 86, y + 4, 21, 2);
+  ctx.fillRect(x + 108, y + 8, 9, 2);
+
+  // Carbon front aero splitter
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(x + 109, y + 18, 14, 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(x + 114, y + 17, 6, 1);
+
+  drawSkinOverlayEffects(ctx, x + 2, y + 3, 114, tick, skinId);
+
+  // Sleek tinted hypercar canopy glass
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(x + 64, y - 5, 22, 8);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(x + 65, y - 4, 19, 6);
+  ctx.fillStyle = '#e0f2fe';
+  ctx.fillRect(x + 68, y - 3, 6, 2);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(x + 74, y - 2, 4, 4);
+  ctx.fillStyle = '#fb7185';
+  ctx.fillRect(x + 74, y - 3, 5, 1);
+
+  // LED laser headlights & red tail strip
+  ctx.fillStyle = headlightsOn ? '#e0f2fe' : '#fef08a';
+  ctx.fillRect(x + 115, y + 13, 5, 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(x + 112, y + 12, 4, 1);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(x, y + 9, 3, 3);
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillRect(x, y + 10, 1, 1);
+
+  // Sport wheels with low-profile rims
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(x + 14, y + 16, 18, 7);
+  ctx.fillRect(x + 88, y + 16, 18, 7);
+  drawPixelWheel(ctx, x + 23, y + 21, tick);
+  drawPixelWheel(ctx, x + 97, y + 21, tick);
+}
+
+/**
+ * SuperSEMI-Truck ($6,000, 184px wide, holds 24 packages 8x3, normal house rate, 1/60 drop risk).
+ */
+export function drawSuperSemiTruck(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tick: number,
+  headlightsOn: boolean,
+  skinId: SkinId = 'rusty'
+) {
+  const x = Math.round(tx);
+  const y = Math.round(ty);
+  const skin = SKINS[skinId] || SKINS.rusty;
+
+  // Heavy road shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fillRect(x + 2, y + 25, 180, 4);
+
+  if (headlightsOn) {
+    drawHeadlightBeam(ctx, x + 185, y + 14);
+  }
+
+  // Long heavy-duty steel trailer chassis + kingpin hitch
+  ctx.fillStyle = '#09090b';
+  ctx.fillRect(x, y + 15, 134, 6);
+  ctx.fillRect(x + 131, y + 13, 12, 4);
+
+  // Reinforced 131px mega-flatbed trailer deck (spans x+1..x+132 for 8x3 packages)
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x + 1, y + 7, 131, 9);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x + 1, y + 7, 131, 2);
+  ctx.fillStyle = skin.shadeColor;
+  ctx.fillRect(x + 1, y + 13, 131, 3);
+
+  // High steel double-tier rack rails
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(x + 1, y - 16, 2, 24);
+  ctx.fillRect(x + 44, y - 12, 2, 20);
+  ctx.fillRect(x + 88, y - 12, 2, 20);
+  ctx.fillRect(x + 130, y - 16, 2, 24);
+  ctx.fillRect(x + 1, y - 16, 131, 1);
+
+  // Heavy armored mega-sleeper cab + twin-turbo nose
+  ctx.fillStyle = skin.cabColor;
+  ctx.fillRect(x + 136, y - 18, 34, 36);
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x + 170, y - 1, 15, 19);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x + 138, y - 19, 30, 2);
+  ctx.fillRect(x + 170, y - 1, 14, 2);
+
+  // Roof aero fairing + amber clearance LEDs
+  ctx.fillStyle = skin.shadeColor;
+  ctx.fillRect(x + 142, y - 22, 22, 4);
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(x + 146, y - 21, 3, 2);
+  ctx.fillRect(x + 153, y - 21, 3, 2);
+  ctx.fillRect(x + 160, y - 21, 3, 2);
+
+  // Twin chrome vertical exhaust stacks
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(x + 131, y - 24, 2, 32);
+  ctx.fillRect(x + 134, y - 24, 2, 32);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(x + 131, y - 24, 1, 30);
+  ctx.fillRect(x + 134, y - 24, 1, 30);
+
+  drawSkinOverlayEffects(ctx, x, y + 2, 182, tick, skinId);
+
+  // Armored twin windshield + sleeper side window
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(x + 140, y - 13, 8, 9);
+  ctx.fillRect(x + 150, y - 13, 18, 11);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(x + 141, y - 12, 6, 7);
+  ctx.fillRect(x + 151, y - 12, 16, 9);
+  ctx.fillStyle = '#bae6fd';
+  ctx.fillRect(x + 153, y - 11, 5, 2);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(x + 159, y - 8, 4, 5);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(x + 159, y - 9, 5, 2);
+
+  // Chrome heavy grille, bull bar, quad headlights & taillights
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(x + 183, y + 2, 3, 15);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(x + 185, y + 8, 2, 10);
+  ctx.fillStyle = headlightsOn ? '#fef08a' : '#fde047';
+  ctx.fillRect(x + 183, y + 11, 3, 4);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(x, y + 10, 2, 3);
+
+  // Triple trailer axles + dual tractor axles (5 heavy wheel assemblies)
+  drawPixelWheel(ctx, x + 14, y + 21, tick);
+  drawPixelWheel(ctx, x + 30, y + 21, tick);
+  drawPixelWheel(ctx, x + 46, y + 21, tick);
+  drawPixelWheel(ctx, x + 146, y + 21, tick);
+  drawPixelWheel(ctx, x + 173, y + 21, tick);
+}
+
+/**
+ * Compact preview of SuperSEMI-Truck for modal cards (fits inside 128x54 canvas).
+ */
+export function drawSuperSemiTruckPreview(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tick: number,
+  skinId: SkinId = 'rusty'
+) {
+  const x = Math.round(tx);
+  const y = Math.round(ty);
+  const skin = SKINS[skinId] || SKINS.rusty;
+
+  // Double-tier mega trailer deck
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x, y - 7, 72, 24);
+  ctx.fillStyle = skin.highlightColor;
+  ctx.fillRect(x, y - 7, 72, 2);
+  ctx.fillStyle = skin.shadeColor;
+  ctx.fillRect(x, y + 14, 72, 3);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(x + 2, y - 10, 68, 2);
+
+  // Armored sleeper cab & hood
+  ctx.fillStyle = skin.cabColor;
+  ctx.fillRect(x + 75, y - 12, 28, 29);
+  ctx.fillStyle = skin.bedColor;
+  ctx.fillRect(x + 103, y + 1, 13, 16);
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(x + 82, y - 14, 14, 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(x + 84, y - 8, 16, 7);
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillRect(x + 72, y - 16, 2, 18);
+  ctx.fillRect(x + 74, y - 16, 1, 18);
+
+  drawPixelWheel(ctx, x + 11, y + 20, tick);
+  drawPixelWheel(ctx, x + 26, y + 20, tick);
+  drawPixelWheel(ctx, x + 41, y + 20, tick);
+  drawPixelWheel(ctx, x + 88, y + 20, tick);
+  drawPixelWheel(ctx, x + 107, y + 20, tick);
 }
 
 function drawHeadlightBeam(ctx: CanvasRenderingContext2D, bx: number, by: number) {

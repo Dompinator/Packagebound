@@ -120,7 +120,9 @@ interface DragState {
 
 function getTruckX(vehicleId: VehicleId, canvasW: number): number {
   const cx = Math.round(canvasW / 2);
+  if (vehicleId === 'super_semi_truck') return cx - 92;
   if (vehicleId === 'semi_truck') return cx - 82;
+  if (vehicleId === 'supercar') return cx - 61;
   if (vehicleId === 'better_pickup') return cx - 56;
   return cx - 51;
 }
@@ -229,12 +231,28 @@ function getPackageSlotCoord(
   truckY: number,
   idx: number
 ): { px: number; py: number } {
+  if (vehicleId === 'super_semi_truck') {
+    const col = idx % 8;
+    const row = Math.floor(idx / 8);
+    return {
+      px: truckX + 3 + col * 16,
+      py: truckY - 6 - row * 13,
+    };
+  }
   if (vehicleId === 'semi_truck') {
     const col = idx % 6;
     const row = Math.floor(idx / 6);
     return {
       px: truckX + 4 + col * 18,
       py: truckY - 6 - row * 14,
+    };
+  }
+  if (vehicleId === 'supercar') {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    return {
+      px: truckX + 4 + col * 17,
+      py: truckY - 8 - row * 14,
     };
   }
   if (vehicleId === 'better_pickup') {
@@ -883,15 +901,32 @@ export const HighwayCanvas: React.FC<HighwayCanvasProps> = ({
 
       // 6. Centered Vehicle + Exhaust
       const truckX = getTruckX(curVehicle, viewW);
-      const bounceFreq = curVehicle === 'semi_truck' ? 0.18 : 0.28;
+      const bounceFreq =
+        curVehicle === 'semi_truck' || curVehicle === 'super_semi_truck'
+          ? 0.18
+          : curVehicle === 'supercar'
+          ? 0.34
+          : 0.28;
       const bounce = Math.sin(tick * bounceFreq) > 0.76 ? -1 : 0;
       const truckY = 104 + bounce;
       truckCoordRef.current = { x: truckX, y: truckY };
 
       if (tick % 9 === 0) {
+        const exhaustX =
+          curVehicle === 'super_semi_truck'
+            ? truckX + 131
+            : curVehicle === 'semi_truck'
+            ? truckX + 112
+            : truckX - 5;
+        const exhaustY =
+          curVehicle === 'super_semi_truck'
+            ? truckY - 25
+            : curVehicle === 'semi_truck'
+            ? truckY - 21
+            : truckY + 17;
         exhaustRef.current.push({
-          x: curVehicle === 'semi_truck' ? truckX + 112 : truckX - 5,
-          y: curVehicle === 'semi_truck' ? truckY - 21 : truckY + 17,
+          x: exhaustX,
+          y: exhaustY,
           vx: -1.1 - Math.random() * 0.4,
           vy: -0.25 - Math.random() * 0.25,
           size: 3,
